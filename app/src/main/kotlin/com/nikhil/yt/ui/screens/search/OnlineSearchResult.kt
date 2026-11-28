@@ -37,18 +37,16 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
@@ -73,7 +71,6 @@ import com.nikhil.yt.LocalPlayerConnection
 import com.nikhil.yt.R
 import com.nikhil.yt.constants.AppBarHeight
 import com.nikhil.yt.constants.SearchFilterHeight
-import com.nikhil.yt.extensions.togglePlayPause
 import com.nikhil.yt.models.toMediaMetadata
 import com.nikhil.yt.playback.queues.YouTubeQueue
 import com.nikhil.yt.ui.component.offlineSongClick
@@ -87,6 +84,9 @@ import com.nikhil.yt.ui.menu.YouTubeAlbumMenu
 import com.nikhil.yt.ui.menu.YouTubeArtistMenu
 import com.nikhil.yt.ui.menu.YouTubePlaylistMenu
 import com.nikhil.yt.ui.menu.YouTubeSongMenu
+import com.nikhil.yt.db.entities.Song
+import com.nikhil.yt.viewmodels.LocalFilter
+import com.nikhil.yt.viewmodels.LocalSearchViewModel
 import com.nikhil.yt.viewmodels.OnlineSearchViewModel
 import kotlinx.coroutines.launch
 
@@ -95,6 +95,7 @@ import kotlinx.coroutines.launch
 fun OnlineSearchResult(
     navController: NavController,
     viewModel: OnlineSearchViewModel = hiltViewModel(),
+    libraryViewModel: LocalSearchViewModel = hiltViewModel(),
 ) {
     val menuState = LocalMenuState.current
     val playerConnection = LocalPlayerConnection.current ?: return
@@ -106,23 +107,43 @@ fun OnlineSearchResult(
     val lazyListState = rememberLazyListState()
 
     val searchFilter by viewModel.filter.collectAsState()
-    val searchSummary = viewModel.summaryPage
-    val itemsPage by remember(searchFilter) {
-        derivedStateOf {
-            searchFilter?.value?.let {
-                viewModel.viewStateMap[it]
-            }
-        }
+    val online by viewModel.online.collectAsState()
+    val libraryResult by libraryViewModel.result.collectAsState()
+    val localFilter = when (searchFilter) {
+        null -> LocalFilter.ALL
+        FILTER_SONG -> LocalFilter.SONG
+        FILTER_ALBUM -> LocalFilter.ALBUM
+        FILTER_ARTIST -> LocalFilter.ARTIST
+        FILTER_COMMUNITY_PLAYLIST -> LocalFilter.PLAYLIST
+        else -> null
+    }
+    val libraryReady = localFilter == null || (
+        libraryResult.query == viewModel.query && libraryResult.filter == localFilter &&
+            libraryResult.online == online
+        )
+    val libraryItems = if (localFilter != null && libraryReady) libraryResult.map.values.flatten() else emptyList()
+    val librarySongs = libraryItems.filterIsInstance<Song>()
+    val libraryIds = libraryItems.mapTo(hashSetOf()) { it.id }
+    val showOnline = online && libraryReady
+    val searchSummary = viewModel.summaryPage.takeIf { showOnline }
+    val itemsPage = searchFilter?.value?.let { viewModel.viewStateMap[it] }.takeIf { showOnline }
+
+    LaunchedEffect(viewModel.query, localFilter) {
+        if (localFilter != null) libraryViewModel.search(viewModel.query, localFilter)
     }
 
-    LaunchedEffect(lazyListState, searchFilter) {
+    LaunchedEffect(online) {
+        if (!online && searchFilter == FILTER_FEATURED_PLAYLIST) viewModel.filter.value = null
+    }
+
+    LaunchedEffect(lazyListState, searchFilter, online, libraryReady) {
+        if (!showOnline) return@LaunchedEffect
         snapshotFlow {
-            itemsPage?.continuation?.takeIf {
+            searchFilter?.value?.let { viewModel.viewStateMap[it]?.continuation }?.takeIf {
                 lazyListState.layoutInfo.visibleItemsInfo.any { it.key == "loading" }
             }
         }.collect { continuation ->
-            if (continuation == null) return@collect
-            viewModel.loadMore()
+            if (continuation != null) viewModel.loadMore()
         }
     }
 
@@ -134,6 +155,7 @@ fun OnlineSearchResult(
                     is SongItem ->
                         YouTubeSongMenu(
                             song = item,
+                            fromSearch = true,
                             navController = navController,
                             onDismiss = menuState::dismiss,
                         )
@@ -186,13 +208,11 @@ fun OnlineSearchResult(
                         when (item) {
                             is SongItem -> {
                                 if (item.id == mediaMetadata?.id) {
-                                    playerConnection.player.togglePlayPause()
+                                    playerConnection.toggleSearchPlayback(item.id)
                                 } else {
                                     playerConnection.playQueue(
-                                        YouTubeQueue(
-                                            WatchEndpoint(videoId = item.id),
-                                            item.toMediaMetadata()
-                                        )
+                                        YouTubeQueue(WatchEndpoint(videoId = item.id), item.toMediaMetadata()),
+                                        searchSongId = item.id,
                                     )
                                 }
                             }
@@ -215,93 +235,54 @@ fun OnlineSearchResult(
             .add(WindowInsets(top = SearchFilterHeight + 8.dp))
             .asPaddingValues(),
     ) {
-        if (searchFilter == null) {
-            searchSummary?.summaries?.forEachIndexed { index, summary ->
-                if (index > 0) {
-                    item(key = "divider_$index") {
-                        HorizontalDivider(
-                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
-                            thickness = 0.5.dp,
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
-                        )
-                    }
-                }
-
-                item {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .width(3.dp)
-                                .height(18.dp)
-                                .clip(RoundedCornerShape(2.dp))
-                                .background(MaterialTheme.colorScheme.primary)
-                        )
-                        Spacer(Modifier.width(10.dp))
-                        Text(
-                            text = summary.title,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                    }
-                }
-
-                items(
-                    items = summary.items,
-                    key = { "${summary.title}/${it.id}/${summary.items.indexOf(it)}" },
-                    itemContent = ytItemContent,
-                )
-
-                item {
-                    Spacer(Modifier.height(4.dp))
-                }
-            }
-
-            if (searchSummary?.summaries?.isEmpty() == true) {
-                item {
-                    EmptyPlaceholder(
-                        icon = R.drawable.search,
-                        text = stringResource(R.string.no_results_found),
-                    )
-                }
-            }
-        } else {
-            items(
-                items = itemsPage?.items.orEmpty().distinctBy { it.id },
-                key = { "filtered_${it.id}" },
-                itemContent = ytItemContent,
-            )
-
-            if (itemsPage?.continuation != null) {
-                item(key = "loading") {
-                    ShimmerHost {
-                        repeat(3) {
-                            ListItemPlaceHolder()
-                        }
-                    }
-                }
-            }
-
-            if (itemsPage?.items?.isEmpty() == true && itemsPage?.continuation == null) {
-                item {
-                    EmptyPlaceholder(
-                        icon = R.drawable.search,
-                        text = stringResource(R.string.no_results_found),
-                    )
-                }
+        if (libraryItems.isNotEmpty()) {
+            item(key = "library_header") { SearchSectionTitle(stringResource(R.string.music_my_library)) }
+            items(libraryItems, key = { "library_${it::class.simpleName}_${it.id}" }) { item ->
+                SearchLibraryItem(item, librarySongs, navController, Modifier.animateItem())
             }
         }
 
-        if (searchFilter == null && searchSummary == null || searchFilter != null && itemsPage == null) {
-            item {
+        val remoteSections = searchSummary?.summaries.orEmpty().mapNotNull { section ->
+            val results = section.items.filterNot { it.id in libraryIds }.distinctBy { it.id }
+            if (results.isEmpty()) null else section.title to results
+        }
+        remoteSections.forEachIndexed { index, (title, results) ->
+            if (index > 0 || libraryItems.isNotEmpty()) {
+                item(key = "divider_$index") {
+                    HorizontalDivider(
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+                        thickness = 0.5.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                    )
+                }
+            }
+            item(key = "online_header_$index") { SearchSectionTitle(title) }
+            items(results, key = { "online_${index}_${it.id}" }, itemContent = ytItemContent)
+            item { Spacer(Modifier.height(4.dp)) }
+        }
+
+        val remoteItems = itemsPage?.items.orEmpty().filterNot { it.id in libraryIds }
+        items(remoteItems, key = { "filtered_${it.id}" }, itemContent = ytItemContent)
+
+        val waitingForOnline = showOnline && !viewModel.failed &&
+            (if (searchFilter == null) searchSummary == null else itemsPage == null)
+        if (!libraryReady || waitingForOnline || itemsPage?.continuation != null) {
+            item(key = "loading") {
                 ShimmerHost {
-                    repeat(8) {
+                    repeat(if (itemsPage?.continuation != null || libraryItems.isNotEmpty()) 3 else 8) {
                         ListItemPlaceHolder()
                     }
                 }
+            }
+        } else if (showOnline && viewModel.failed) {
+            item(key = "retry") {
+                TextButton(onClick = viewModel::retry, modifier = Modifier.padding(horizontal = 16.dp)) {
+                    Text(stringResource(R.string.music_search_retry))
+                }
+            }
+        } else if (libraryItems.isEmpty() && remoteSections.isEmpty() && remoteItems.isEmpty()) {
+            item {
+                EmptyPlaceholder(R.drawable.search, stringResource(R.string.no_results_found))
             }
         }
     }
@@ -321,9 +302,12 @@ fun OnlineSearchResult(
                 FILTER_SONG to stringResource(R.string.filter_songs),
                 FILTER_ALBUM to stringResource(R.string.filter_albums),
                 FILTER_ARTIST to stringResource(R.string.filter_artists),
-                FILTER_COMMUNITY_PLAYLIST to stringResource(R.string.filter_community_playlists),
-                FILTER_FEATURED_PLAYLIST to stringResource(R.string.filter_featured_playlists),
-            ),
+                FILTER_COMMUNITY_PLAYLIST to stringResource(if (online) R.string.filter_community_playlists else R.string.filter_playlists),
+            ) + if (online) {
+                listOf(FILTER_FEATURED_PLAYLIST to stringResource(R.string.filter_featured_playlists))
+            } else {
+                emptyList()
+            },
             currentValue = searchFilter,
             onValueUpdate = {
                 if (viewModel.filter.value != it) {
@@ -341,6 +325,29 @@ fun OnlineSearchResult(
                 FILTER_COMMUNITY_PLAYLIST to R.drawable.queue_music,
                 FILTER_FEATURED_PLAYLIST to R.drawable.playlist_play,
             ),
+        )
+    }
+}
+
+@Composable
+internal fun SearchSectionTitle(title: String) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .width(3.dp)
+                .height(18.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(MaterialTheme.colorScheme.primary),
+        )
+        Spacer(Modifier.width(10.dp))
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface,
         )
     }
 }

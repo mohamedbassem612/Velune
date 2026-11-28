@@ -642,6 +642,10 @@ interface DatabaseDao {
     @Query("SELECT * FROM song WHERE id IN (:songIds)")
     suspend fun getSongsByIds(songIds: List<String>): List<Song>
 
+    @Transaction
+    @Query("SELECT * FROM song WHERE id IN (:songIds)")
+    fun observeSongsByIds(songIds: List<String>): Flow<List<Song>>
+
     @Query("SELECT id FROM song WHERE liked = 1 AND id IN (:songIds)")
     suspend fun likedSongIds(songIds: List<String>): List<String>
 

@@ -1075,7 +1075,7 @@ private fun ThemeRichPreview(
                                 onClick = { navSelected = 0 },
                                 icon = {
                                     Icon(
-                                        painter = painterResource(if (navSelected == 0) R.drawable.home_filled else R.drawable.home_outlined),
+                                        painter = painterResource(if (navSelected == 0) R.drawable.nav_home_filled else R.drawable.nav_home_outlined),
                                         contentDescription = null
                                     )
                                 },

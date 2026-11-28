@@ -17,18 +17,25 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.nikhil.yt.innertube.YouTube
+import com.nikhil.yt.innertube.models.YTItem
 import com.nikhil.yt.innertube.models.filterExplicit
 import com.nikhil.yt.innertube.models.filterVideo
 import com.nikhil.yt.innertube.pages.SearchSummaryPage
 import com.nikhil.yt.constants.HideExplicitKey
 import com.nikhil.yt.constants.HideVideoKey
 import com.nikhil.yt.models.ItemsPage
+import com.nikhil.yt.utils.ArtworkConnectivity
 import com.nikhil.yt.utils.dataStore
 import com.nikhil.yt.utils.get
 import com.nikhil.yt.utils.reportException
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -39,64 +46,71 @@ constructor(
     @ApplicationContext val context: Context,
     savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
-    val query = savedStateHandle.get<String>("query")!!
+    val query = checkNotNull(savedStateHandle.get<String>("query"))
+    val online = ArtworkConnectivity.online(context)
     val filter = MutableStateFlow<YouTube.SearchFilter?>(null)
     var summaryPage by mutableStateOf<SearchSummaryPage?>(null)
-    val viewStateMap = mutableStateMapOf<String, ItemsPage?>()
+        private set
+    val viewStateMap = mutableStateMapOf<String, ItemsPage>()
+    var failed by mutableStateOf(false)
+        private set
+    private val retry = MutableStateFlow(0)
+    private var pagination: Job? = null
 
     init {
         viewModelScope.launch {
-            filter.collect { filter ->
-                if (filter == null) {
-                    if (summaryPage == null) {
-                        YouTube
-                            .searchSummary(query)
-                            .onSuccess {
-                                summaryPage = it.filterExplicit(context.dataStore.get(HideExplicitKey, false)).filterVideo(context.dataStore.get(HideVideoKey, false))
-                            }.onFailure {
-                                reportException(it)
-                            }
-                    }
-                } else {
-                    if (viewStateMap[filter.value] == null) {
-                        YouTube
-                            .search(query, filter)
-                            .onSuccess { result ->
-                                viewStateMap[filter.value] =
-                                    ItemsPage(
-                                        result.items
-                                            .distinctBy { it.id }
-                                            .filterExplicit(
-                                                context.dataStore.get(
-                                                    HideExplicitKey,
-                                                    false
-                                                )
-                                            ).filterVideo(context.dataStore.get(HideVideoKey, false)),
-                                        result.continuation,
-                                    )
-                            }.onFailure {
-                                reportException(it)
-                            }
+            combine(filter, online, retry) { selected, connected, _ -> selected to connected }
+                .collectLatest { (selected, connected) ->
+                    pagination?.cancel()
+                    failed = false
+                    if (!connected) return@collectLatest
+
+                    if (selected == null && summaryPage == null) {
+                        val response = YouTube.searchSummary(query)
+                        currentCoroutineContext().ensureActive()
+                        response.onSuccess {
+                            summaryPage = it.filterExplicit(context.dataStore.get(HideExplicitKey, false))
+                                .filterVideo(context.dataStore.get(HideVideoKey, false))
+                        }.onFailure {
+                            failed = true
+                            reportException(it)
+                        }
+                    } else if (selected != null && selected.value !in viewStateMap) {
+                        val response = YouTube.search(query, selected)
+                        currentCoroutineContext().ensureActive()
+                        response.onSuccess {
+                            viewStateMap[selected.value] = ItemsPage(it.items.visibleItems(), it.continuation)
+                        }.onFailure {
+                            failed = true
+                            reportException(it)
+                        }
                     }
                 }
-            }
         }
     }
 
+    fun retry() {
+        retry.value++
+    }
+
     fun loadMore() {
-        val selectedFilter = filter.value ?: return
-        val filter = selectedFilter.value
-        viewModelScope.launch {
-            val viewState = viewStateMap[filter] ?: return@launch
-            val continuation = viewState.continuation
-            if (continuation != null) {
-                val searchResult =
-                    YouTube.searchContinuation(continuation, selectedFilter).getOrNull() ?: return@launch
-                viewStateMap[filter] = ItemsPage(
-                    (viewState.items + searchResult.items).distinctBy { it.id },
-                    searchResult.continuation
+        val selected = filter.value ?: return
+        val page = viewStateMap[selected.value] ?: return
+        val continuation = page.continuation ?: return
+        if (!online.value || pagination?.isActive == true) return
+        pagination = viewModelScope.launch {
+            val result = YouTube.searchContinuation(continuation, selected).getOrNull() ?: return@launch
+            currentCoroutineContext().ensureActive()
+            if (online.value && filter.value == selected) {
+                viewStateMap[selected.value] = ItemsPage(
+                    (page.items + result.items.visibleItems()).distinctBy { it.id },
+                    result.continuation,
                 )
             }
         }
     }
+
+    private fun List<YTItem>.visibleItems() = distinctBy { it.id }
+        .filterExplicit(context.dataStore.get(HideExplicitKey, false))
+        .filterVideo(context.dataStore.get(HideVideoKey, false))
 }

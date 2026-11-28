@@ -9,6 +9,7 @@
 package com.nikhil.yt.playback
 
 import android.content.Context
+import android.os.SystemClock
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
@@ -25,6 +26,7 @@ import com.nikhil.yt.extensions.getCurrentQueueIndex
 import com.nikhil.yt.extensions.getQueueWindows
 import com.nikhil.yt.extensions.metadata
 import com.nikhil.yt.extensions.togglePlayPause
+import com.nikhil.yt.models.MediaMetadata
 import com.nikhil.yt.playback.MusicService.MusicBinder
 import com.nikhil.yt.playback.queues.Queue
 import com.nikhil.yt.utils.reportException
@@ -37,16 +39,20 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.io.IOException
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PlayerConnection(
     context: Context,
     binder: MusicBinder,
     val database: MusicDatabase,
-    scope: CoroutineScope,
+    private val scope: CoroutineScope,
 ) : Player.Listener {
     val service = binder.service
     val player = service.sessionPlayer
+    private val applicationContext = context.applicationContext
+    private var pendingSearchSongId: String? = null
+    private var pendingSearchSongExpiry = 0L
 
     val playbackState = MutableStateFlow(player.playbackState)
     private val playWhenReady = MutableStateFlow(player.playWhenReady)
@@ -91,20 +97,18 @@ class PlayerConnection(
         service.handoverController.resumeFromUi()
         player.addListener(this)
         scope.launch {
-            combine(service.handoverController.selected, service.handoverController.playback) { target, remote ->
-                if (target != null) remote?.song else player.currentMetadata
-            }.collect {
-                mediaMetadata.value = it
-                if (service.handoverController.selected.value != null) {
-                    queueTitle.value = service.handoverController.playback.value?.queueTitle
-                    queueWindows.value = player.getQueueWindows()
-                    currentMediaItemIndex.value = player.currentMediaItemIndex
-                    currentWindowIndex.value = player.getCurrentQueueIndex()
-                    updateCanSkipPreviousAndNext()
-                } else {
+            combine(service.handoverController.selected, service.handoverController.playback, ::Pair)
+                .collect { (target, remote) ->
+                    mediaMetadata.value = if (target != null) remote?.song else player.currentMetadata
+                    if (target != null) {
+                        if (remote?.playing == true) confirmSearchPlayback(remote.song)
+                        queueTitle.value = remote?.queueTitle
+                        queueWindows.value = player.getQueueWindows()
+                        currentMediaItemIndex.value = player.currentMediaItemIndex
+                        currentWindowIndex.value = player.getCurrentQueueIndex()
+                    }
                     updateCanSkipPreviousAndNext()
                 }
-            }
         }
 
         playbackState.value = player.playbackState
@@ -127,8 +131,46 @@ class PlayerConnection(
         }
     }
 
-    fun playQueue(queue: Queue) {
+    fun playQueue(queue: Queue, searchSongId: String? = null) {
+        markSearchPlayback(searchSongId)
         service.playQueue(queue)
+    }
+
+    fun toggleSearchPlayback(songId: String) {
+        val isActive = if (service.handoverController.selected.value != null) {
+            service.handoverController.playback.value?.playing == true
+        } else {
+            player.playWhenReady
+        }
+        markSearchPlayback(songId.takeUnless { isActive })
+        togglePlayPause()
+    }
+
+    private fun markSearchPlayback(songId: String?) {
+        pendingSearchSongId = songId
+        pendingSearchSongExpiry = SystemClock.elapsedRealtime() + 60_000L
+    }
+
+    override fun onEvents(player: Player, events: Player.Events) {
+        if (service.handoverController.selected.value != null) return
+        if (events.contains(Player.EVENT_PLAYER_ERROR)) pendingSearchSongId = null
+        if (player.isPlaying) confirmSearchPlayback(player.currentMetadata)
+    }
+
+    private fun confirmSearchPlayback(metadata: MediaMetadata?) {
+        val songId = pendingSearchSongId ?: return
+        if (SystemClock.elapsedRealtime() > pendingSearchSongExpiry) {
+            pendingSearchSongId = null
+        } else if (metadata?.id == songId) {
+            pendingSearchSongId = null
+            scope.launch {
+                try {
+                    recordSearchPlayback(applicationContext, database, metadata)
+                } catch (error: IOException) {
+                    reportException(error)
+                }
+            }
+        }
     }
 
     fun startRadioSeamlessly() {
@@ -228,6 +270,11 @@ class PlayerConnection(
         reason: Int,
     ) {
         val meta = mediaItem?.metadata ?: service.currentMediaMetadata.value
+        if (service.handoverController.selected.value == null &&
+            mediaItem != null && mediaItem.mediaId != pendingSearchSongId
+        ) {
+            pendingSearchSongId = null
+        }
         if (service.handoverController.selected.value == null) mediaMetadata.value = meta
         currentMediaItemIndex.value = player.currentMediaItemIndex
         currentWindowIndex.value = player.getCurrentQueueIndex()

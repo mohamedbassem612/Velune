@@ -99,6 +99,7 @@ fun YouTubeSongMenu(
     song: SongItem,
     navController: NavController,
     onDismiss: () -> Unit,
+    fromSearch: Boolean = false,
 ) {
     val context = LocalContext.current
     val database = LocalDatabase.current
@@ -362,7 +363,10 @@ fun YouTubeSongMenu(
                     )
                 },
                 modifier = Modifier.clickable {
-                    playerConnection.playQueue(YouTubeQueue.radio(song.toMediaMetadata()))
+                    playerConnection.playQueue(
+                        YouTubeQueue.radio(song.toMediaMetadata()),
+                        searchSongId = song.id.takeIf { fromSearch },
+                    )
                     onDismiss()
                 }
             )

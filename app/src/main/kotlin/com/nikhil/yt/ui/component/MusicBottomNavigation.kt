@@ -1,6 +1,12 @@
 package com.nikhil.yt.ui.component
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -17,6 +23,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.nikhil.yt.constants.NavigationResizeDurationMillis
 import com.nikhil.yt.ui.screens.Screens
 
 @Composable
@@ -25,21 +32,28 @@ fun MusicBottomNavigation(
     currentRoute: String,
     pureBlack: Boolean,
     barHeight: Dp,
+    compact: Boolean,
     bottomInset: Dp,
     onTabSelected: (Screens) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Row(
         modifier = modifier.fillMaxWidth().height(barHeight + bottomInset)
-            .background(MaterialTheme.colorScheme.surface)
+            .background(if (pureBlack) androidx.compose.ui.graphics.Color.Black else MaterialTheme.colorScheme.surface)
             .padding(bottom = bottomInset).selectableGroup(),
     ) {
         items.forEach { item ->
             val selected = item.route == currentRoute ||
                 (item == Screens.Search && currentRoute.startsWith("search/"))
+            val baseIconSize = if (compact) 18.dp else 24.dp
+            val iconSize by animateDpAsState(
+                targetValue = baseIconSize + if (selected) 2.dp else 0.dp,
+                animationSpec = tween(NavigationResizeDurationMillis),
+                label = "navigation icon size",
+            )
             val tint by animateColorAsState(
                 if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                tween(180), label = "navigation selection",
+                tween(NavigationResizeDurationMillis), label = "navigation selection",
             )
             Column(
                 modifier = Modifier.weight(1f).fillMaxHeight()
@@ -50,11 +64,22 @@ fun MusicBottomNavigation(
             ) {
                 Icon(
                     painterResource(if (selected) item.iconIdActive else item.iconIdInactive),
-                    contentDescription = null, tint = tint, modifier = Modifier.size(24.dp),
+                    contentDescription = stringResource(item.titleId).takeIf { compact },
+                    tint = tint, modifier = Modifier.size(iconSize),
                 )
-                Spacer(Modifier.height(4.dp))
-                Text(stringResource(item.titleId), color = tint, style = MaterialTheme.typography.labelMedium,
-                    maxLines = 1)
+                AnimatedVisibility(
+                    visible = !compact,
+                    enter = expandVertically(tween(NavigationResizeDurationMillis)) + fadeIn(tween(100)),
+                    exit = shrinkVertically(tween(NavigationResizeDurationMillis)) + fadeOut(tween(100)),
+                ) {
+                    Text(
+                        stringResource(item.titleId),
+                        modifier = Modifier.padding(top = 4.dp),
+                        color = tint,
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                    )
+                }
             }
         }
     }

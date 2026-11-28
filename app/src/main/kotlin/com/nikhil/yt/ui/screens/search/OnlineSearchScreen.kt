@@ -36,10 +36,8 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.navigation.NavController
 import com.nikhil.yt.innertube.models.*
-import com.nikhil.yt.LocalDatabase
 import com.nikhil.yt.LocalPlayerConnection
 import com.nikhil.yt.R
-import com.nikhil.yt.extensions.togglePlayPause
 import com.nikhil.yt.models.toMediaMetadata
 import com.nikhil.yt.playback.queues.YouTubeQueue
 import com.nikhil.yt.ui.component.offlineSongClick
@@ -47,6 +45,9 @@ import com.nikhil.yt.ui.component.LocalMenuState
 import com.nikhil.yt.ui.component.YouTubeListItem
 import com.nikhil.yt.ui.menu.*
 import com.nikhil.yt.viewmodels.OnlineSearchSuggestionViewModel
+import com.nikhil.yt.viewmodels.LocalSearchViewModel
+import com.nikhil.yt.viewmodels.LocalFilter
+import com.nikhil.yt.db.entities.Song
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
@@ -61,9 +62,10 @@ fun OnlineSearchScreen(
     onSearch: (String) -> Unit,
     onDismiss: () -> Unit,
     pureBlack: Boolean,
+    contentPadding: PaddingValues,
+    libraryViewModel: LocalSearchViewModel = hiltViewModel(),
     viewModel: OnlineSearchSuggestionViewModel = hiltViewModel(),
 ) {
-    val database = LocalDatabase.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val menuState = LocalMenuState.current
     val playerConnection = LocalPlayerConnection.current ?: return
@@ -75,7 +77,17 @@ fun OnlineSearchScreen(
     val mediaMetadata by playerConnection.mediaMetadata.collectAsState()
 
     val coroutineScope = rememberCoroutineScope()
-    val viewState by viewModel.viewState.collectAsState()
+    val latestSuggestions by viewModel.viewState.collectAsState()
+    val libraryResult by libraryViewModel.result.collectAsState()
+    val online by viewModel.online.collectAsState()
+    val term = query.trim()
+    val libraryReady = libraryResult.query == term && libraryResult.online == online
+    val libraryItems = if (libraryReady) libraryResult.map.values.flatten() else emptyList()
+    val librarySongs = libraryItems.filterIsInstance<Song>()
+    val libraryIds = libraryItems.mapTo(hashSetOf()) { it.id }
+    val viewState = latestSuggestions.takeIf { online && libraryReady && it.query == term }
+    val suggestedItems = viewState?.items.orEmpty().filterNot { it.id in libraryIds }
+    val suggestions = viewState?.suggestions.orEmpty()
 
     val lazyListState = rememberLazyListState()
 
@@ -87,21 +99,25 @@ fun OnlineSearchScreen(
             }
     }
 
-    LaunchedEffect(query) {
-        viewModel.query.value = query
+    LaunchedEffect(term) {
+        libraryViewModel.search(term, LocalFilter.ALL, preview = true)
+        viewModel.query.value = term
     }
 
     LazyColumn(
         state = lazyListState,
-        contentPadding = PaddingValues(
-            top = 8.dp,
-            bottom = WindowInsets.systemBars.only(WindowInsetsSides.Bottom).asPaddingValues().calculateBottomPadding()
-        ),
+        contentPadding = contentPadding,
         modifier = Modifier
             .fillMaxSize()
             .background(if (pureBlack) Color.Black else MaterialTheme.colorScheme.background)
     ) {
-        if (viewState.isLoading) {
+        if (libraryItems.isNotEmpty()) {
+            item(key = "library_header") { SearchSectionTitle(stringResource(R.string.music_my_library)) }
+            items(libraryItems, key = { "library_${it::class.simpleName}_${it.id}" }) { item ->
+                SearchLibraryItem(item, librarySongs, navController, Modifier.animateItem(), onDismiss)
+            }
+        }
+        if (!libraryReady || viewState?.isLoading == true) {
             item(key = "search_loading") {
                 Row(Modifier.fillMaxWidth().padding(24.dp), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -109,54 +125,25 @@ fun OnlineSearchScreen(
                     Text(stringResource(R.string.music_search_loading), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
-        } else if (viewState.history.isEmpty() && viewState.items.isEmpty() && viewState.suggestions.isEmpty()) {
+        } else if ((viewState != null || !online) && libraryItems.isEmpty() && suggestedItems.isEmpty() && suggestions.isEmpty()) {
             item(key = "search_empty") {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 40.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Icon(painterResource(R.drawable.search), null, Modifier.size(40.dp),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(stringResource(when {
-                        viewState.failed -> R.string.music_search_failed
-                        query.isBlank() -> R.string.music_search_empty
-                        else -> R.string.no_results_found
-                    }), style = MaterialTheme.typography.titleMedium,
-                        textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-                    if (query.isBlank()) Text(stringResource(R.string.music_search_description),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                    Text(
+                        stringResource(if (viewState?.failed == true) R.string.music_search_failed else R.string.no_results_found),
+                        style = MaterialTheme.typography.titleMedium,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    )
                 }
             }
         }
-        items(viewState.history, key = { "history_${it.query}" }) { history ->
-            SuggestionItem(
-                query = history.query,
-                online = false,
-                onClick = {
-                    onSearch(history.query)
-                    onDismiss()
-                },
-                onDelete = {
-                    database.query {
-                        delete(history)
-                    }
-                },
-                onFillTextField = {
-                    onQueryChange(TextFieldValue(history.query, TextRange(history.query.length)))
-                },
-                modifier = Modifier.animateItem(),
-                pureBlack = pureBlack
-            )
-        }
-
-        items(viewState.suggestions, key = { "suggestion_$it" }) { query ->
+        items(suggestions, key = { "suggestion_$it" }) { query ->
             SuggestionItem(
                 query = query,
-                online = true,
-                onClick = {
-                    onSearch(query)
-                    onDismiss()
-                },
+                onClick = { onSearch(query) },
                 onFillTextField = {
                     onQueryChange(TextFieldValue(query, TextRange(query.length)))
                 },
@@ -165,32 +152,11 @@ fun OnlineSearchScreen(
             )
         }
 
-        if (viewState.items.isNotEmpty() && viewState.history.size + viewState.suggestions.size > 0) {
-            item {
-                Spacer(Modifier.height(12.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .width(3.dp)
-                            .height(16.dp)
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(MaterialTheme.colorScheme.primary)
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    Text(
-                        text = stringResource(R.string.top_results),
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (pureBlack) Color.White.copy(alpha = 0.7f) else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
+        if (suggestedItems.isNotEmpty() && (suggestions.isNotEmpty() || libraryItems.isNotEmpty())) {
+            item { SearchSectionTitle(stringResource(R.string.top_results)) }
         }
 
-        items(viewState.items.distinctBy { it.id }, key = { "item_${it.id}" }) { item ->
+        items(suggestedItems.distinctBy { it.id }, key = { "item_${it.id}" }) { item ->
             YouTubeListItem(
                 item = item,
                 isActive = when (item) {
@@ -206,6 +172,7 @@ fun OnlineSearchScreen(
                                 when (item) {
                                     is SongItem -> YouTubeSongMenu(
                                         song = item,
+                                        fromSearch = true,
                                         navController = navController,
                                         onDismiss = {
                                             menuState.dismiss()
@@ -251,10 +218,10 @@ fun OnlineSearchScreen(
                             when (item) {
                                 is SongItem -> {
                                     if (item.id == mediaMetadata?.id) {
-                                        playerConnection.player.togglePlayPause()
+                                        playerConnection.toggleSearchPlayback(item.id)
                                     } else {
                                         playerConnection.playQueue(
-                                            YouTubeQueue.radio(item.toMediaMetadata())
+                                            YouTubeQueue.radio(item.toMediaMetadata()), searchSongId = item.id,
                                         )
                                         onDismiss()
                                     }
@@ -279,6 +246,7 @@ fun OnlineSearchScreen(
                                 when (item) {
                                     is SongItem -> YouTubeSongMenu(
                                         song = item,
+                                        fromSearch = true,
                                         navController = navController,
                                         onDismiss = {
                                             menuState.dismiss()
@@ -319,12 +287,10 @@ fun OnlineSearchScreen(
 }
 
 @Composable
-fun SuggestionItem(
+private fun SuggestionItem(
     modifier: Modifier = Modifier,
     query: String,
-    online: Boolean,
     onClick: () -> Unit,
-    onDelete: () -> Unit = {},
     onFillTextField: () -> Unit,
     pureBlack: Boolean
 ) {
@@ -357,7 +323,7 @@ fun SuggestionItem(
                 )
         ) {
             Icon(
-                painterResource(if (online) R.drawable.search else R.drawable.history),
+                painterResource(R.drawable.search),
                 contentDescription = null,
                 tint = iconTint,
                 modifier = Modifier.size(20.dp)
@@ -374,17 +340,6 @@ fun SuggestionItem(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
-
-        if (!online) {
-            IconButton(onClick = onDelete) {
-                Icon(
-                    painter = painterResource(R.drawable.close),
-                    contentDescription = null,
-                    tint = if (pureBlack) Color.White.copy(alpha = 0.4f) else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-        }
 
         IconButton(onClick = onFillTextField) {
             Icon(

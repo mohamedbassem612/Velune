@@ -33,8 +33,8 @@ import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -54,11 +54,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.add
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
@@ -101,13 +101,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -135,7 +135,6 @@ import com.nikhil.yt.playback.OfflineSongState
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
-import androidx.navigation.NavDestination.Companion.hierarchy
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -170,12 +169,9 @@ import com.nikhil.yt.constants.MiniPlayerHeight
 import com.nikhil.yt.ui.component.OfflineModeBanner
 import com.nikhil.yt.utils.isOnlineNow
 import com.nikhil.yt.utils.onlineFlow
-import com.nikhil.yt.constants.NavigationBarAnimationSpec
+import com.nikhil.yt.constants.NavigationResizeDurationMillis
 import com.nikhil.yt.constants.NavigationBarHeight
-import com.nikhil.yt.constants.PauseSearchHistoryKey
 import com.nikhil.yt.constants.PureBlackKey
-import com.nikhil.yt.constants.SearchSource
-import com.nikhil.yt.constants.SearchSourceKey
 import com.nikhil.yt.constants.SlimNavBarHeight
 import com.nikhil.yt.constants.SlimNavBarKey
 
@@ -184,7 +180,6 @@ import com.nikhil.yt.constants.StopMusicOnTaskClearKey
 import com.nikhil.yt.constants.UseNewMiniPlayerDesignKey
 import com.nikhil.yt.constants.UseSystemFontKey
 import com.nikhil.yt.db.MusicDatabase
-import com.nikhil.yt.db.entities.SearchHistory
 import com.nikhil.yt.innertube.YouTube
 import com.nikhil.yt.innertube.models.SongItem
 import com.nikhil.yt.extensions.toMediaItem
@@ -210,7 +205,7 @@ import com.nikhil.yt.ui.menu.YouTubeSongMenu
 import com.nikhil.yt.ui.player.BottomSheetPlayer
 import com.nikhil.yt.ui.screens.Screens
 import com.nikhil.yt.ui.screens.navigationBuilder
-import com.nikhil.yt.ui.screens.search.LocalSearchScreen
+import com.nikhil.yt.ui.screens.search.MusicSearchScreen
 import com.nikhil.yt.ui.screens.search.OnlineSearchScreen
 import com.nikhil.yt.ui.screens.settings.DarkMode
 import com.nikhil.yt.ui.screens.settings.DiscordPresenceManager
@@ -220,7 +215,6 @@ import com.nikhil.yt.ui.theme.ColorSaver
 import com.nikhil.yt.ui.theme.DefaultThemeColor
 import com.nikhil.yt.ui.theme.extractThemeColor
 import com.nikhil.yt.ui.utils.appBarScrollBehavior
-import com.nikhil.yt.ui.utils.backToMain
 import com.nikhil.yt.ui.utils.resetHeightOffset
 import com.nikhil.yt.utils.SyncUtils
 import com.nikhil.yt.utils.dataStore
@@ -231,8 +225,6 @@ import com.nikhil.yt.utils.reportException
 import com.nikhil.yt.utils.chosenAppLocale
 import com.nikhil.yt.utils.setAppLocale
 import com.nikhil.yt.viewmodels.HomeViewModel
-import java.net.URLDecoder
-import java.net.URLEncoder
 import java.util.Locale
 import javax.inject.Inject
 
@@ -720,7 +712,6 @@ class MainActivity : ComponentActivity() {
                         (44.sp.toDp() + 16.dp).coerceAtLeast(MiniPlayerHeight)
                     } else MiniPlayerHeight
                     val defaultOpenTab by rememberEnumPreference(DefaultOpenTabKey, NavigationTab.HOME)
-                    val pauseSearchHistory by rememberPreference(PauseSearchHistoryKey, defaultValue = false)
                     val tabOpenedFromShortcut =
                         remember {
                             when (intent?.action) {
@@ -752,76 +743,58 @@ class MainActivity : ComponentActivity() {
                         active = newActive
                         if (!newActive) {
                             focusManager.clearFocus()
-                            if (navigationItems.fastAny { it.route == navBackStackEntry?.destination?.route }) {
-                                onQueryChange(TextFieldValue())
-                            }
+                            val previousQuery = navBackStackEntry?.arguments?.getString("query").orEmpty()
+                            onQueryChange(TextFieldValue(previousQuery, TextRange(previousQuery.length)))
                         }
                     }
-                    val openSearch = remember(onActiveChange) {
-                        { onActiveChange(true) }
-                    }
-
-                    var searchSource by rememberEnumPreference(SearchSourceKey, SearchSource.ONLINE)
-
                     val searchBarFocusRequester = remember { FocusRequester() }
+                    val keyboardController = LocalSoftwareKeyboardController.current
+                    val isSearchResults = currentRoute?.startsWith("search/") == true
+                    val isSearchScreen = currentRoute == Screens.Search.route || isSearchResults
+                    var requestSearchFocus by remember { mutableStateOf(false) }
 
-                    val onSearch: (String) -> Unit = {
-                        if (it.isNotEmpty()) {
+                    val onSearch: (String) -> Unit = { text ->
+                        val term = text.trim()
+                        if (term.isNotEmpty()) {
                             onActiveChange(false)
-                            navController.navigate("search/${URLEncoder.encode(it, "UTF-8")}")
-                            if (!pauseSearchHistory) {
-                                database.query {
-                                    insert(SearchHistory(query = it))
-                                }
+                            onQueryChange(TextFieldValue(term, TextRange(term.length)))
+                            navController.navigate("search/${Uri.encode(term)}") {
+                                popUpTo(Screens.Search.route)
+                                launchSingleTop = true
                             }
                         }
                     }
 
-                    var openSearchImmediately: Boolean by remember {
-                        mutableStateOf(intent?.action == ACTION_SEARCH)
-                    }
-
-                    val shouldShowSearchBar =
-                        remember(active, navBackStackEntry) {
-                            active ||
-                                    navigationItems.fastAny { it.route == navBackStackEntry?.destination?.route } ||
-                                    navBackStackEntry?.destination?.route?.startsWith("search/") == true
-                        }
-
-                    val shouldShowNavigationBar =
-                        remember(navBackStackEntry, active) {
-                            navBackStackEntry?.destination?.route == null ||
-                                    navigationItems.fastAny { it.route == navBackStackEntry?.destination?.route } &&
-                                    !active
-                        }
-
-                    val navVisibleHeight = with(density) {
-                        (MaterialTheme.typography.labelMedium.lineHeight.toDp() + 32.dp)
-                            .coerceAtLeast(if (slimNav) SlimNavBarHeight else NavigationBarHeight)
-                    }
-                    fun getBottomNavPadding(): Dp {
-                        return if (shouldShowNavigationBar && !useRail) {
-                            navVisibleHeight
-                        } else {
-                            0.dp
+                    val compactNavigation = isSearchScreen || active || slimNav
+                    val shouldShowNavigationBar = currentRoute == null || isSearchScreen ||
+                        navigationItems.fastAny { it.route == currentRoute }
+                    val navVisibleHeight = if (compactNavigation) {
+                        SlimNavBarHeight.coerceAtLeast(48.dp)
+                    } else {
+                        with(density) {
+                            (MaterialTheme.typography.labelMedium.lineHeight.toDp() + 32.dp)
+                                .coerceAtLeast(NavigationBarHeight)
                         }
                     }
-
-                    val floatingBarsBottomPadding = 0.dp
-
-                    val bottomNavigationBarHeight by animateDpAsState(
-                        targetValue = if (shouldShowNavigationBar && !useRail) navVisibleHeight else 0.dp,
-                        animationSpec = NavigationBarAnimationSpec,
-                        label = "",
+                    val animatedNavHeight by animateDpAsState(
+                        targetValue = navVisibleHeight,
+                        animationSpec = tween(NavigationResizeDurationMillis),
+                        label = "navigation size",
                     )
+                    val navigationVisibility by animateFloatAsState(
+                        targetValue = if (shouldShowNavigationBar && !useRail) 1f else 0f,
+                        animationSpec = tween(250),
+                        label = "navigation visibility",
+                    )
+                    val bottomNavPadding = animatedNavHeight * navigationVisibility
+                    val collapsedNavPadding = if (shouldShowNavigationBar && !useRail) navVisibleHeight else 0.dp
 
                     val playerBottomSheetState =
                         rememberBottomSheetState(
                             dismissedBound = 0.dp,
                             collapsedBound =
                                 bottomInset +
-                                        (if (shouldShowNavigationBar && !useRail) floatingBarsBottomPadding else 0.dp) +
-                                        getBottomNavPadding() +
+                                        collapsedNavPadding +
                                         (if (useNewMiniPlayerDesign) MiniPlayerBottomSpacing else 0.dp) +
                                         miniPlayerHeight,
                             expandedBound = maxHeight,
@@ -879,13 +852,12 @@ class MainActivity : ComponentActivity() {
                             useRail,
                             appBarHeight,
                             miniPlayerHeight,
-                            navVisibleHeight,
+                            bottomNavPadding,
                             bottomInset,
-                            shouldShowNavigationBar,
                             playerBottomSheetState.isDismissed,
                         ) {
                             var bottom = bottomInset
-                            if (shouldShowNavigationBar && !useRail) bottom += getBottomNavPadding()
+                            bottom += bottomNavPadding
                             if (!playerBottomSheetState.isDismissed) bottom += miniPlayerHeight + MiniPlayerBottomSpacing
                             windowsInsets
                                 .only((if(useRail) {
@@ -934,15 +906,7 @@ class MainActivity : ComponentActivity() {
                         previousRoute = currentRoute
 
                         if (navBackStackEntry?.destination?.route?.startsWith("search/") == true) {
-                            val searchQuery =
-                                withContext(Dispatchers.IO) {
-                                    val rawQuery = navBackStackEntry?.arguments?.getString("query").orEmpty()
-                                    if (rawQuery.contains("%")) {
-                                        rawQuery
-                                    } else {
-                                        URLDecoder.decode(rawQuery, "UTF-8")
-                                    }
-                                }
+                            val searchQuery = navBackStackEntry?.arguments?.getString("query").orEmpty()
                             onQueryChange(
                                 TextFieldValue(
                                     searchQuery,
@@ -1004,14 +968,38 @@ class MainActivity : ComponentActivity() {
                         }
                     }
 
-                    var shouldShowTopBar by rememberSaveable { mutableStateOf(false) }
-
-                    LaunchedEffect(navBackStackEntry) {
-                        shouldShowTopBar =
-                            !active && navBackStackEntry?.destination?.route in topLevelScreens && navBackStackEntry?.destination?.route != "settings"
-                    }
+                    val shouldShowTopBar = !active && !isSearchScreen && currentRoute in topLevelScreens
 
                     val coroutineScope = rememberCoroutineScope()
+                    val onTabSelected: (Screens) -> Unit = { screen ->
+                        val wasPlayerExpanded = playerBottomSheetState.isExpanded
+                        if (wasPlayerExpanded) playerBottomSheetState.collapse(spring())
+                        val isSelected = if (screen == Screens.Search) isSearchScreen else currentRoute == screen.route
+                        when {
+                            screen == Screens.Search && isSelected -> {
+                                if (!wasPlayerExpanded) {
+                                    onActiveChange(true)
+                                    requestSearchFocus = true
+                                }
+                            }
+                            isSelected -> {
+                                if (!wasPlayerExpanded) {
+                                    navController.currentBackStackEntry?.savedStateHandle?.set("scrollToTop", true)
+                                    coroutineScope.launch { searchBarScrollBehavior.state.resetHeightOffset() }
+                                }
+                            }
+                            else -> {
+                                onActiveChange(false)
+                                val startDestination = navController.graph.findNode(navController.graph.startDestinationId)
+                                navController.navigate(screen.route) {
+                                    popUpTo(navController.graph.startDestinationId) { saveState = !isSearchScreen }
+                                    launchSingleTop = true
+                                    // The start destination already has a back-stack entry.
+                                    restoreState = screen != Screens.Search && screen.route != startDestination?.route
+                                }
+                            }
+                        }
+                    }
                     var sharedSong: SongItem? by remember {
                         mutableStateOf(null)
                     }
@@ -1057,7 +1045,7 @@ class MainActivity : ComponentActivity() {
                                 ) {
                                     navigationItems.fastForEach { screen ->
                                         val isSelected =
-                                            navBackStackEntry?.destination?.hierarchy?.any { it.route == screen.route } == true
+                                            currentRoute == screen.route || (screen == Screens.Search && isSearchResults)
 
                                         NavigationRailItem(
                                             selected = isSelected,
@@ -1070,7 +1058,7 @@ class MainActivity : ComponentActivity() {
                                                 )
                                             },
                                             label = {
-                                                if (!slimNav) {
+                                                if (!compactNavigation) {
                                                     Text(
                                                         text = stringResource(screen.titleId),
                                                         maxLines = 1,
@@ -1079,30 +1067,7 @@ class MainActivity : ComponentActivity() {
                                                 }
 
                                             },
-                                            onClick = {
-                                                val wasPlayerActive = playerBottomSheetState.isExpanded
-
-                                                if(wasPlayerActive) {
-                                                    playerBottomSheetState.collapse(spring())
-                                                }
-
-                                                if (isSelected) {
-                                                    if(wasPlayerActive) return@NavigationRailItem
-
-                                                    navController.currentBackStackEntry?.savedStateHandle?.set("scrollToTop", true)
-                                                    coroutineScope.launch {
-                                                        searchBarScrollBehavior.state.resetHeightOffset()
-                                                    }
-                                                } else {
-                                                    navController.navigate(screen.route) {
-                                                        popUpTo(navController.graph.startDestinationId) {
-                                                            saveState = true
-                                                        }
-                                                        launchSingleTop = true
-                                                        restoreState = true
-                                                    }
-                                                }
-                                            },
+                                            onClick = { onTabSelected(screen) },
                                         )
                                     }
                                 }
@@ -1205,7 +1170,7 @@ class MainActivity : ComponentActivity() {
                                         }
                                     }
                                     AnimatedVisibility(
-                                        visible = active || navBackStackEntry?.destination?.route?.startsWith("search/") == true,
+                                        visible = active || isSearchScreen,
                                         enter = fadeIn(animationSpec = tween(durationMillis = 300)),
                                         exit = fadeOut(animationSpec = tween(durationMillis = 200))
                                     ) {
@@ -1215,94 +1180,21 @@ class MainActivity : ComponentActivity() {
                                             onSearch = onSearch,
                                             active = active,
                                             onActiveChange = onActiveChange,
-                                            placeholder = {
-                                                Text(
-                                                    text = stringResource(
-                                                        when (searchSource) {
-                                                            SearchSource.LOCAL -> R.string.search_library
-                                                            SearchSource.ONLINE -> R.string.search_yt_music
-                                                        }
-                                                    ),
-                                                )
-                                            },
+                                            placeholder = { Text(stringResource(R.string.music_search_hint)) },
                                             leadingIcon = {
-                                                IconButton(
-                                                    onClick = {
-                                                        when {
-                                                            active -> onActiveChange(false)
-                                                            !navigationItems.fastAny { it.route == navBackStackEntry?.destination?.route } -> {
-                                                                navController.navigateUp()
-                                                            }
-
-                                                            else -> onActiveChange(true)
-                                                        }
-                                                    },
-                                                    onLongClick = {
-                                                        when {
-                                                            active -> {}
-                                                            !navigationItems.fastAny { it.route == navBackStackEntry?.destination?.route } -> {
-                                                                navController.backToMain()
-                                                            }
-                                                            else -> {}
-                                                        }
-                                                    },
-                                                ) {
-                                                    Icon(
-                                                        painterResource(
-                                                            if (active ||
-                                                                !navigationItems.fastAny { it.route == navBackStackEntry?.destination?.route }
-                                                            ) {
-                                                                R.drawable.arrow_back
-                                                            } else {
-                                                                R.drawable.search
-                                                            },
-                                                        ),
-                                                        contentDescription = if (active || !navigationItems.fastAny { it.route == navBackStackEntry?.destination?.route }) "Back" else "Search",
-                                                    )
+                                                IconButton(onClick = {
+                                                    if (active) onActiveChange(false) else navController.navigateUp()
+                                                }) {
+                                                    Icon(painterResource(R.drawable.arrow_back), stringResource(R.string.music_back))
                                                 }
                                             },
                                             trailingIcon = {
-                                                Row {
-                                                    if (active) {
-                                                        if (query.text.isNotEmpty()) {
-                                                            IconButton(
-                                                                onClick = {
-                                                                    onQueryChange(
-                                                                        TextFieldValue(
-                                                                            ""
-                                                                        )
-                                                                    )
-                                                                },
-                                                            ) {
-                                                                Icon(
-                                                                    painter = painterResource(R.drawable.close),
-                                                                    contentDescription = "Clear search",
-                                                                )
-                                                            }
-                                                        }
-                                                        IconButton(
-                                                            onClick = {
-                                                                searchSource =
-                                                                    if (searchSource == SearchSource.ONLINE) SearchSource.LOCAL else SearchSource.ONLINE
-                                                            },
-                                                        ) {
-                                                            Icon(
-                                                                painter = painterResource(
-                                                                    when (searchSource) {
-                                                                        SearchSource.LOCAL -> R.drawable.library_music
-                                                                        SearchSource.ONLINE -> R.drawable.language
-                                                                    },
-                                                                ),
-                                                                contentDescription = "Toggle search source",
-                                                            )
-                                                        }
+                                                if (active && query.text.isNotEmpty()) {
+                                                    IconButton(onClick = { onQueryChange(TextFieldValue()) }) {
+                                                        Icon(painterResource(R.drawable.close), stringResource(R.string.clear))
                                                     }
                                                 }
                                             },
-                                            modifier =
-                                                Modifier
-                                                    .focusRequester(searchBarFocusRequester)
-                                                    .let { with(this@BoxWithConstraints) { it.align(Alignment.TopCenter) } },
                                             focusRequester = searchBarFocusRequester,
                                             colors = if (pureBlack && active) {
                                                 SearchBarDefaults.colors(
@@ -1324,48 +1216,22 @@ class MainActivity : ComponentActivity() {
                                                 )
                                             }
                                         ) {
-                                            Crossfade(
-                                                targetState = searchSource,
-                                                label = "",
-                                                modifier =
-                                                    Modifier
-                                                        .fillMaxSize()
-                                                        .padding(bottom = if(!playerBottomSheetState.isDismissed) miniPlayerHeight else 0.dp)
-                                                        .navigationBarsPadding(),
-                                            ) { searchSource ->
-                                                when (searchSource) {
-                                                    SearchSource.LOCAL ->
-                                                        LocalSearchScreen(
-                                                            query = query.text,
-                                                            navController = navController,
-                                                            onDismiss = { onActiveChange(false) },
-                                                            pureBlack = pureBlack,
-                                                        )
-
-                                                    SearchSource.ONLINE ->
-                                                        OnlineSearchScreen(
-                                                            query = query.text,
-                                                            onQueryChange = onQueryChange,
-                                                            navController = navController,
-                                                            onSearch = {
-                                                                navController.navigate(
-                                                                    "search/${
-                                                                        URLEncoder.encode(
-                                                                            it,
-                                                                            "UTF-8"
-                                                                        )
-                                                                    }"
-                                                                )
-                                                                if (!pauseSearchHistory) {
-                                                                    database.query {
-                                                                        insert(SearchHistory(query = it))
-                                                                    }
-                                                                }
-                                                            },
-                                                            onDismiss = { onActiveChange(false) },
-                                                            pureBlack = pureBlack
-                                                        )
-                                                }
+                                            val searchPadding = PaddingValues(
+                                                top = 8.dp,
+                                                bottom = playerAwareWindowInsets.asPaddingValues().calculateBottomPadding(),
+                                            )
+                                            if (query.text.isBlank()) {
+                                                MusicSearchScreen(navController, searchPadding)
+                                            } else {
+                                                OnlineSearchScreen(
+                                                    query = query.text,
+                                                    onQueryChange = onQueryChange,
+                                                    navController = navController,
+                                                    onSearch = onSearch,
+                                                    onDismiss = { onActiveChange(false) },
+                                                    pureBlack = pureBlack,
+                                                    contentPadding = searchPadding,
+                                                )
                                             }
                                         }
                                     }
@@ -1379,74 +1245,22 @@ class MainActivity : ComponentActivity() {
                                             miniPlayerHeight = miniPlayerHeight,
                                         )
 
-                                        if(useRail) return@Box
+                                        if (useRail || navigationVisibility == 0f) return@Box
 
-                                        val navSlideDistance =
-                                            bottomInset + floatingBarsBottomPadding + navVisibleHeight
-
-                                        Box(
-                                            modifier =
-                                                Modifier
-                                                    .align(Alignment.BottomCenter)
-                                                    .height(navSlideDistance)
-                                                    .offset {
-                                                        if (bottomNavigationBarHeight == 0.dp) {
-                                                            IntOffset(
-                                                                x = 0,
-                                                                y = navSlideDistance.roundToPx(),
-                                                            )
-                                                        } else {
-                                                            val slideOffset =
-                                                                navSlideDistance *
-                                                                        playerBottomSheetState.progress.coerceIn(
-                                                                            0f,
-                                                                            1f,
-                                                                        )
-                                                            val hideOffset =
-                                                                navSlideDistance *
-                                                                        (1 - bottomNavigationBarHeight / navVisibleHeight)
-                                                            IntOffset(
-                                                                x = 0,
-                                                                y = (slideOffset + hideOffset).roundToPx(),
-                                                            )
-                                                        }
-                                                    },
-                                        ) {
-                                            if (pureBlack) Color.Black
-                                            else MaterialTheme.colorScheme.surfaceContainer
-
-                                            MusicBottomNavigation(
-                                                modifier = Modifier.align(Alignment.BottomCenter),
-                                                barHeight = navVisibleHeight,
-                                                bottomInset = bottomInset,
-                                                items = navigationItems,
-                                                currentRoute = navBackStackEntry?.destination?.route ?: "",
-                                                pureBlack = pureBlack,
-                                                onTabSelected = { screen ->
-                                                    if (screen == Screens.Search) {
-                                                        openSearch()
-                                                    } else {
-                                                        val isSelected = navBackStackEntry?.destination?.hierarchy?.any { it.route == screen.route } == true
-
-                                                        if (isSelected) {
-                                                            navController.currentBackStackEntry?.savedStateHandle?.set("scrollToTop", true)
-                                                            coroutineScope.launch {
-                                                                searchBarScrollBehavior.state.resetHeightOffset()
-                                                            }
-                                                        } else {
-                                                            navController.navigate(screen.route) {
-                                                                popUpTo(navController.graph.startDestinationId) {
-                                                                    saveState = true
-                                                                }
-                                                                launchSingleTop = true
-                                                                restoreState = true
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            )
-
-                                        }
+                                        MusicBottomNavigation(
+                                            modifier = Modifier.align(Alignment.BottomCenter).offset {
+                                                val hiddenFraction = (1f - navigationVisibility +
+                                                    playerBottomSheetState.progress.coerceIn(0f, 1f)).coerceAtMost(1f)
+                                                IntOffset(0, ((bottomInset + animatedNavHeight) * hiddenFraction).roundToPx())
+                                            },
+                                            barHeight = animatedNavHeight,
+                                            bottomInset = bottomInset,
+                                            items = navigationItems,
+                                            currentRoute = currentRoute.orEmpty(),
+                                            pureBlack = pureBlack,
+                                            compact = compactNavigation,
+                                            onTabSelected = onTabSelected,
+                                        )
                                     }
                                 },
                                 modifier = Modifier
@@ -1573,7 +1387,7 @@ class MainActivity : ComponentActivity() {
                                 .align(Alignment.BottomCenter)
                                 .padding(
                                     bottom = (if (playerBottomSheetState.isDismissed) {
-                                        bottomInset + getBottomNavPadding()
+                                        bottomInset + bottomNavPadding
                                     } else {
                                         playerBottomSheetState.collapsedBound
                                     }) + 8.dp
@@ -1612,15 +1426,11 @@ class MainActivity : ComponentActivity() {
                         }
                     }
 
-                    LaunchedEffect(shouldShowSearchBar, openSearchImmediately) {
-                        if (shouldShowSearchBar && openSearchImmediately) {
-                            onActiveChange(true)
-                            try {
-                                delay(100)
-                                searchBarFocusRequester.requestFocus()
-                            } catch (_: Exception) {
-                            }
-                            openSearchImmediately = false
+                    LaunchedEffect(active, requestSearchFocus) {
+                        if (active && requestSearchFocus) {
+                            searchBarFocusRequester.requestFocus()
+                            keyboardController?.show()
+                            requestSearchFocus = false
                         }
                     }
                 }
@@ -1686,6 +1496,13 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleDeepLinkIntent(intent: Intent, navController: NavHostController) {
+        if (intent.action == ACTION_SEARCH) {
+            val route = navController.currentDestination?.route
+            if (route != Screens.Search.route && route?.startsWith("search/") != true) {
+                navController.navigate(Screens.Search.route) { launchSingleTop = true }
+            }
+            return
+        }
         val uri = intent.data ?: com.nikhil.yt.utils.MusicLinkParser
             .extractUrl(intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString().orEmpty())?.toUri() ?: return
         deepLinkJob?.cancel()

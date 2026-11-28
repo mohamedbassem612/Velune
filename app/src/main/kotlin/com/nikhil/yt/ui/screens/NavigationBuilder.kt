@@ -8,6 +8,7 @@
 
 package com.nikhil.yt.ui.screens
 
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -95,7 +96,10 @@ fun NavGraphBuilder.navigationBuilder(
     scrollBehavior: TopAppBarScrollBehavior,
 ) {
     composable(Screens.Search.route) {
-        com.nikhil.yt.ui.screens.search.MusicSearchScreen(navController)
+        com.nikhil.yt.ui.screens.search.MusicSearchScreen(
+            navController,
+            com.nikhil.yt.LocalPlayerAwareWindowInsets.current.asPaddingValues(),
+        )
     }
     composable(Screens.Home.route) {
         HomeScreen(navController)

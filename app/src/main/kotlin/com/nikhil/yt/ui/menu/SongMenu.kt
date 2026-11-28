@@ -121,6 +121,7 @@ fun SongMenu(
     playlistBrowseId: String? = null,
     onDismiss: () -> Unit,
     isFromCache: Boolean = false,
+    fromSearch: Boolean = false,
 ) {
     val context = LocalContext.current
     val database = LocalDatabase.current
@@ -397,7 +398,10 @@ fun SongMenu(
                 text = startRadioText,
                 onClick = {
                     onDismiss()
-                    playerConnection.playQueue(YouTubeQueue.radio(song.toMediaMetadata()))
+                    playerConnection.playQueue(
+                        YouTubeQueue.radio(song.toMediaMetadata()),
+                        searchSongId = song.id.takeIf { fromSearch },
+                    )
                 },
             ),
             NewAction(

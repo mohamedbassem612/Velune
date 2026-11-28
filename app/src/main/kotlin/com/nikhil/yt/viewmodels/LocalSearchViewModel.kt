@@ -13,7 +13,7 @@ import androidx.media3.datasource.cache.Cache
 import com.nikhil.yt.di.DownloadCache
 import com.nikhil.yt.di.PlayerCache
 import com.nikhil.yt.playback.Mp3Library
-import com.nikhil.yt.utils.onlineFlow
+import com.nikhil.yt.utils.ArtworkConnectivity
 import dagger.hilt.android.qualifiers.ApplicationContext
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -48,23 +48,29 @@ constructor(
     @DownloadCache private val downloadCache: Cache,
     private val mp3Library: Mp3Library,
 ) : ViewModel() {
-    val query = MutableStateFlow("")
-    val filter = MutableStateFlow(LocalFilter.ALL)
+    private data class Request(val query: String, val filter: LocalFilter, val preview: Boolean)
+
+    private val request = MutableStateFlow(Request("", LocalFilter.ALL, preview = false))
+    private val online = ArtworkConnectivity.online(context)
+
+    fun search(query: String, filter: LocalFilter, preview: Boolean = false) {
+        request.value = Request(query, filter, preview)
+    }
 
     val result =
-        combine(query, filter, context.onlineFlow()) { query, filter, online ->
-            Triple(query, filter, online)
-        }.flatMapLatest { (query, filter, online) ->
+        combine(request, online, ::Pair).flatMapLatest { (request, online) ->
+            val (query, filter, preview) = request
+            val limit = if (online && preview) PREVIEW_SIZE else Int.MAX_VALUE
             if (query.isEmpty()) {
-                flowOf(LocalSearchResult("", filter, emptyMap()))
+                flowOf(LocalSearchResult("", filter, emptyMap(), online))
             } else {
                 (when (filter) {
                     LocalFilter.ALL ->
                         combine(
-                            if (online) database.searchSongs(query, PREVIEW_SIZE) else database.searchOfflineSongs(query),
-                            database.searchAlbums(query, if (online) PREVIEW_SIZE else Int.MAX_VALUE),
-                            database.searchArtists(query, if (online) PREVIEW_SIZE else Int.MAX_VALUE),
-                            database.searchPlaylists(query, if (online) PREVIEW_SIZE else Int.MAX_VALUE),
+                            if (online) database.searchSongs(query, limit) else database.searchOfflineSongs(query),
+                            database.searchAlbums(query, limit),
+                            database.searchArtists(query, limit),
+                            database.searchPlaylists(query, limit),
                         ) { songs, albums, artists, playlists ->
                             songs + albums + artists + playlists
                         }
@@ -91,6 +97,7 @@ constructor(
                     LocalSearchResult(
                         query = query,
                         filter = filter,
+                        online = online,
                         map =
                         visible.groupBy {
                             when (it) {
@@ -105,8 +112,8 @@ constructor(
             }
         }.flowOn(Dispatchers.IO).stateIn(
             viewModelScope,
-            SharingStarted.Lazily,
-            LocalSearchResult("", filter.value, emptyMap())
+            SharingStarted.WhileSubscribed(5_000),
+            LocalSearchResult("", LocalFilter.ALL, emptyMap(), online.value)
         )
 
     companion object {
@@ -126,4 +133,5 @@ data class LocalSearchResult(
     val query: String,
     val filter: LocalFilter,
     val map: Map<LocalFilter, List<LocalItem>>,
+    val online: Boolean,
 )

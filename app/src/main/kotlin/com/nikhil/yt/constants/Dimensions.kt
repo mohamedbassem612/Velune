@@ -40,10 +40,7 @@ val GridThumbnailCornerRadius = 8.dp
 
 val PlayerHorizontalPadding = 32.dp
 
-val NavigationBarAnimationSpec = spring<Dp>(
-	dampingRatio = Spring.DampingRatioNoBouncy,
-	stiffness = Spring.StiffnessLow
-)
+const val NavigationResizeDurationMillis = 150
 
 val BottomSheetAnimationSpec = spring<Dp>(
 	dampingRatio = Spring.DampingRatioNoBouncy,
