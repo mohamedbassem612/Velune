@@ -48,7 +48,7 @@ class QuickPicksRecommendationEngine @Inject constructor(private val database: M
         val permits = Semaphore(3)
         val charts = async {
             fetchWithin(4_000) {
-                YouTube.getChartsPage().getOrNull()?.sections.orEmpty()
+                YouTube.getChartsPage(maxAgeMs = YouTube.FEED_MAX_AGE_MS).getOrNull()?.sections.orEmpty()
                     .flatMap { section -> section.items.filterIsInstance<SongItem>().mapIndexed { index, song ->
                         song to (1.0 / (1.0 + (song.chartPosition?.minus(1)?.coerceAtLeast(0) ?: index) / 15.0))
                     } }
@@ -57,9 +57,9 @@ class QuickPicksRecommendationEngine @Inject constructor(private val database: M
         val neighbours = profile.seeds.map { seed ->
             async {
                 permits.withPermit {
+                    // Saved related pages are reused, so most seeds need no network at all.
                     val songs = fetchWithin(3_500) {
-                        val endpoint = YouTube.next(WatchEndpoint(videoId = seed.track.id)).getOrNull()?.relatedEndpoint
-                        endpoint?.let { YouTube.related(it).getOrNull()?.songs }.orEmpty()
+                        YouTube.relatedOfSong(seed.track.id).getOrNull()?.songs.orEmpty()
                     }.orEmpty().distinctBy { it.id }.take(60)
                     seed to songs
                 }

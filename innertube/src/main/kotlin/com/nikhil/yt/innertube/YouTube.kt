@@ -79,6 +79,9 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
 import java.net.Proxy
 import java.util.Locale
+import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlin.random.Random
 
 
@@ -386,8 +389,8 @@ object YouTube {
         songs
     }
 
-    suspend fun artist(browseId: String): Result<ArtistPage> = runCatching {
-        val response = cachedBrowse(WEB_REMIX, browseId)
+    suspend fun artist(browseId: String, maxAgeMs: Long = 0L): Result<ArtistPage> = runCatching {
+        val response = cachedBrowse(WEB_REMIX, browseId, maxAgeMs = maxAgeMs)
 
         ArtistPage(
             artist = ArtistItem(
@@ -628,6 +631,8 @@ object YouTube {
         params: String? = null,
         continuation: String? = null,
         setLogin: Boolean = false,
+        // Above 0: a saved page younger than this is used and the network is not asked at all.
+        maxAgeMs: Long = 0L,
     ): BrowseResponse = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         val key = java.security.MessageDigest.getInstance("SHA-256")
             .digest(homeCacheJson.encodeToString(listOf(client.clientId.toString(), browseId, params, continuation, setLogin.toString())).toByteArray())
@@ -637,6 +642,10 @@ object YouTube {
             return@withContext file?.takeIf { it.isFile }?.let {
                 homeCacheJson.decodeFromString<BrowseResponse>(it.readText())
             } ?: throw java.io.IOException("This page has not been saved for offline use")
+        }
+        if (file != null && file.isFile && isFresh(file.lastModified(), System.currentTimeMillis(), maxAgeMs)) {
+            runCatching { homeCacheJson.decodeFromString<BrowseResponse>(file.readText()) }
+                .getOrNull()?.let { return@withContext it }
         }
         try {
             val text = innerTube.browse(client, browseId, params, continuation, setLogin).bodyAsText()
@@ -842,8 +851,8 @@ object YouTube {
         )
     }
 
-    suspend fun explore(): Result<ExplorePage> = runCatching {
-        val response = cachedBrowse(WEB_REMIX, browseId = "FEmusic_explore")
+    suspend fun explore(maxAgeMs: Long = 0L): Result<ExplorePage> = runCatching {
+        val response = cachedBrowse(WEB_REMIX, browseId = "FEmusic_explore", maxAgeMs = maxAgeMs)
         ExplorePage(
             newReleaseAlbums = response.contents?.singleColumnBrowseResultsRenderer?.tabs?.firstOrNull()?.tabRenderer?.content?.sectionListRenderer?.contents?.find {
                 it.musicCarouselShelfRenderer?.header?.musicCarouselShelfBasicHeaderRenderer?.moreContentButton?.buttonRenderer?.navigationEndpoint?.browseEndpoint?.browseId == "FEmusic_new_releases_albums"
@@ -1063,12 +1072,13 @@ object YouTube {
         )
     }
 
-    suspend fun getChartsPage(continuation: String? = null): Result<ChartsPage> = runCatching {
+    suspend fun getChartsPage(continuation: String? = null, maxAgeMs: Long = 0L): Result<ChartsPage> = runCatching {
         val response = cachedBrowse(
             client = WEB_REMIX,
             browseId = "FEmusic_charts",
             params = "ggMGCgQIgAQ%3D",
-            continuation = continuation
+            continuation = continuation,
+            maxAgeMs = maxAgeMs,
         )
 
         val sections = mutableListOf<ChartsPage.ChartSection>()
@@ -1396,8 +1406,90 @@ object YouTube {
         response.contents?.sectionListRenderer?.contents?.firstOrNull()?.musicDescriptionShelfRenderer?.description?.runs?.firstOrNull()?.text
     }
 
-    suspend fun related(endpoint: BrowseEndpoint): Result<RelatedPage> = runCatching {
-        val response = cachedBrowse(WEB_REMIX, endpoint.browseId)
+    // How long a saved Home-style page may be reused without asking the network.
+    const val FEED_MAX_AGE_MS = 6 * 60 * 60 * 1000L
+    const val RELATED_MAX_AGE_MS = 24 * 60 * 60 * 1000L
+
+    private val relatedIds = RelatedIdMemory()
+    @Volatile private var relatedIdsLoaded = false
+    private val relatedLock = kotlinx.coroutines.sync.Mutex()
+    private val relatedInFlight = HashMap<String, kotlinx.coroutines.Deferred<Result<RelatedPage>>>()
+    private val relatedScope = kotlinx.coroutines.CoroutineScope(
+        kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO,
+    )
+    @Volatile private var relatedSaveJob: kotlinx.coroutines.Job? = null
+
+    private fun relatedIdsFile(): File? = homeCacheDir?.resolve("related_endpoints.json")
+
+    private fun loadRelatedIds() {
+        if (relatedIdsLoaded) return
+        val file = relatedIdsFile() ?: return
+        synchronized(relatedIds) {
+            if (relatedIdsLoaded) return
+            runCatching {
+                if (file.isFile) relatedIds.putAll(homeCacheJson.decodeFromString<Map<String, String>>(file.readText()))
+            }
+            relatedIdsLoaded = true
+        }
+    }
+
+    // Saved a moment after the last change, so a burst of new songs writes the file once.
+    private fun scheduleRelatedIdsSave() {
+        relatedSaveJob?.cancel()
+        relatedSaveJob = relatedScope.launch {
+            kotlinx.coroutines.delay(2_000)
+            val file = relatedIdsFile() ?: return@launch
+            runCatching {
+                file.parentFile?.mkdirs()
+                val snapshot: Map<String, String> = relatedIds.snapshot()
+                val tmp = File.createTempFile("related", ".tmp", file.parentFile)
+                tmp.writeText(homeCacheJson.encodeToString(snapshot))
+                java.nio.file.Files.move(tmp.toPath(), file.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+            }
+        }
+    }
+
+    private suspend fun loadRelated(videoId: String, maxAgeMs: Long): Result<RelatedPage> {
+        loadRelatedIds()
+        relatedIds[videoId]?.let { remembered ->
+            val page = related(BrowseEndpoint(browseId = remembered), maxAgeMs)
+            val failure = page.exceptionOrNull()
+            // No connection is not a reason to forget the page id. Anything else may mean it is out of date.
+            if (failure == null || failure is java.io.IOException) return page
+            relatedIds.remove(videoId)
+        }
+        return runCatching {
+            val browseId = next(WatchEndpoint(videoId = videoId)).getOrThrow().relatedEndpoint?.browseId
+                ?: error("No related page for $videoId")
+            relatedIds.put(videoId, browseId)
+            scheduleRelatedIdsSave()
+            related(BrowseEndpoint(browseId = browseId), maxAgeMs).getOrThrow()
+        }
+    }
+
+    /**
+     * The related page of a song (songs, albums, artists, playlists), with the heavy `next` request
+     * skipped for songs seen before and a saved page reused for [maxAgeMs].
+     * Callers that ask for the same song at the same time share one request, and the request
+     * is finished and saved even if a caller gives up waiting.
+     */
+    suspend fun relatedOfSong(videoId: String, maxAgeMs: Long = RELATED_MAX_AGE_MS): Result<RelatedPage> {
+        val request = relatedLock.withLock {
+            relatedInFlight.getOrPut(videoId) {
+                relatedScope.async {
+                    try {
+                        loadRelated(videoId, maxAgeMs)
+                    } finally {
+                        relatedLock.withLock { relatedInFlight.remove(videoId) }
+                    }
+                }
+            }
+        }
+        return request.await()
+    }
+
+    suspend fun related(endpoint: BrowseEndpoint, maxAgeMs: Long = 0L): Result<RelatedPage> = runCatching {
+        val response = cachedBrowse(WEB_REMIX, endpoint.browseId, maxAgeMs = maxAgeMs)
         val songs = mutableListOf<SongItem>()
         val albums = mutableListOf<AlbumItem>()
         val artists = mutableListOf<ArtistItem>()

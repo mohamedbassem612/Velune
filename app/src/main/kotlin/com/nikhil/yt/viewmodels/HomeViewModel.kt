@@ -307,6 +307,8 @@ class HomeViewModel @Inject constructor(
                 val hideExplicit = context.dataStore.get(HideExplicitKey, false)
                 val hideVideo = context.dataStore.get(HideVideoKey, false)
                 val fromTimeStamp = System.currentTimeMillis() - 86400000 * 7 * 2
+                // Read before the launches below, because the Home feed one resets it.
+                val forceRefresh = forceHomeRefresh
 
                 launch { getQuickPicks() }
                 launch { loadMoodQuickPicks() }
@@ -354,7 +356,8 @@ class HomeViewModel @Inject constructor(
                 }
 
                 launch {
-                    YouTube.explore().onSuccess { page ->
+                    // New releases change slowly, so a saved copy is used unless the user pulled to refresh.
+                    YouTube.explore(maxAgeMs = if (forceRefresh) 0L else YouTube.FEED_MAX_AGE_MS).onSuccess { page ->
                         val artists: MutableMap<Int, String> = mutableMapOf()
                         val favouriteArtists: MutableMap<Int, String> = mutableMapOf()
                         database.allArtistsByPlayTime().first().let { list ->
@@ -433,7 +436,7 @@ class HomeViewModel @Inject constructor(
             val artistJobs = artistSeeds.map { artist ->
                 async<SimilarRecommendation?> {
                     val items = mutableListOf<YTItem>()
-                    YouTube.artist(artist.id).onSuccess { page ->
+                    YouTube.artist(artist.id, maxAgeMs = YouTube.FEED_MAX_AGE_MS).onSuccess { page ->
                         items += page.sections.getOrNull(page.sections.size - 2)?.items.orEmpty()
                         items += page.sections.lastOrNull()?.items.orEmpty()
                     }
@@ -445,9 +448,7 @@ class HomeViewModel @Inject constructor(
             }
             val songJobs = songSeeds.map { song ->
                 async<SimilarRecommendation?> {
-                    val endpoint = YouTube.next(WatchEndpoint(videoId = song.id)).getOrNull()?.relatedEndpoint
-                        ?: return@async null
-                    val page = YouTube.related(endpoint).getOrNull() ?: return@async null
+                    val page = YouTube.relatedOfSong(song.id).getOrNull() ?: return@async null
                     SimilarRecommendation(
                         title = song,
                         items = (page.songs.shuffled().take(8) +

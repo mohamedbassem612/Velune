@@ -127,11 +127,7 @@ class ForYouSuggestionEngine @Inject constructor(
         for (seed in seedSongs) {
             if (suggestions.size >= MAX_SUGGESTIONS) break
             try {
-                val endpoint = YouTube.next(
-                    WatchEndpoint(videoId = seed.id)
-                ).getOrNull()?.relatedEndpoint ?: continue
-
-                val related = YouTube.related(endpoint).getOrNull() ?: continue
+                val related = YouTube.relatedOfSong(seed.id).getOrNull() ?: continue
 
                 val filtered = related.songs
                     .filterExplicit(hideExplicit)
@@ -150,22 +146,16 @@ class ForYouSuggestionEngine @Inject constructor(
             val likedSeed = likedSongs.shuffled().firstOrNull()
             if (likedSeed != null) {
                 try {
-                    val endpoint = YouTube.next(
-                        WatchEndpoint(videoId = likedSeed.id)
-                    ).getOrNull()?.relatedEndpoint
+                    val related = YouTube.relatedOfSong(likedSeed.id).getOrNull()
+                    val filtered = related?.songs
+                        ?.filterExplicit(hideExplicit)
+                        ?.filterVideo(hideVideo)
+                        ?.filter { it.id !in seenIds }
+                        ?.shuffled()
+                        ?.take(MAX_SUGGESTIONS - suggestions.size)
+                        ?: emptyList()
 
-                    if (endpoint != null) {
-                        val related = YouTube.related(endpoint).getOrNull()
-                        val filtered = related?.songs
-                            ?.filterExplicit(hideExplicit)
-                            ?.filterVideo(hideVideo)
-                            ?.filter { it.id !in seenIds }
-                            ?.shuffled()
-                            ?.take(MAX_SUGGESTIONS - suggestions.size)
-                            ?: emptyList()
-
-                        suggestions.addAll(filtered)
-                    }
+                    suggestions.addAll(filtered)
                 } catch (_: Exception) {}
             }
         }
