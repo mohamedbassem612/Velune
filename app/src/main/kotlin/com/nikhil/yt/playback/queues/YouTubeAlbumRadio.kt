@@ -43,7 +43,11 @@ class YouTubeAlbumRadio(
 
     override fun hasNextPage(): Boolean = !firstTimeLoaded || continuation != null
 
-    override suspend fun nextPage(): List<MediaItem> = withContext(IO) {
+    private val pages = OneAtATime()
+
+    override suspend fun nextPage(): List<MediaItem> = pages.page { loadPage() }
+
+    private suspend fun loadPage(): List<MediaItem> = withContext(IO) {
         val nextResult = YouTube.next(endpoint, continuation).getOrThrow()
         continuation = nextResult.continuation
         if (!firstTimeLoaded) {

@@ -41,6 +41,39 @@ internal fun List<MediaItem>.rankAutomix(seed: MediaItem?, blocklist: AutomixBlo
     return ids.map(byId::getValue)
 }
 
+/**
+ * Drops repeats of the same video id from a radio or watch-next list. The item at [keepIndex]
+ * always stays, and the returned index points to it in the shortened list.
+ * Different recordings with the same title (live, remix) are kept: only the id decides.
+ */
+internal fun List<MediaItem>.withoutRepeats(keepIndex: Int): Pair<List<MediaItem>, Int> {
+    val seen = HashSet<String>()
+    getOrNull(keepIndex)?.let { seen.add(it.mediaId) }
+    val kept = ArrayList<MediaItem>(size)
+    var newIndex = 0
+    forEachIndexed { index, item ->
+        if (index == keepIndex) {
+            newIndex = kept.size
+            kept.add(item)
+        } else if (seen.add(item.mediaId)) {
+            kept.add(item)
+        } else {
+            timber.log.Timber.tag("QueueDedup").d("dropped repeat id=%s title=%s", item.mediaId, item.mediaMetadata.title)
+        }
+    }
+    return kept to newIndex
+}
+
+/** The items whose video id is not in [existing] yet and not repeated inside this list. */
+internal fun List<MediaItem>.withoutThoseIn(existing: List<MediaItem>): List<MediaItem> {
+    val ids = existing.mapTo(HashSet()) { it.mediaId }
+    return filter { item ->
+        val fresh = ids.add(item.mediaId)
+        if (!fresh) timber.log.Timber.tag("QueueDedup").d("not added, already queued id=%s title=%s", item.mediaId, item.mediaMetadata.title)
+        fresh
+    }
+}
+
 fun Song.toMediaItem() =
     MediaItem
         .Builder()

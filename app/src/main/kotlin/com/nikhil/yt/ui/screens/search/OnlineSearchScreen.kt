@@ -12,6 +12,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -50,8 +51,8 @@ import com.nikhil.yt.viewmodels.OnlineSearchSuggestionViewModel
 import com.nikhil.yt.viewmodels.LocalSearchViewModel
 import com.nikhil.yt.viewmodels.LocalFilter
 import com.nikhil.yt.db.entities.Song
-import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.launch
 import androidx.compose.ui.graphics.Color
 
@@ -126,9 +127,9 @@ fun OnlineSearchScreen(
 
     val lazyListState = rememberLazyListState()
 
-    LaunchedEffect(Unit) {
-        snapshotFlow { lazyListState.firstVisibleItemScrollOffset }
-            .drop(1)
+    LaunchedEffect(lazyListState, keyboardController) {
+        lazyListState.interactionSource.interactions
+            .filterIsInstance<DragInteraction.Start>()
             .collect {
                 keyboardController?.hide()
             }

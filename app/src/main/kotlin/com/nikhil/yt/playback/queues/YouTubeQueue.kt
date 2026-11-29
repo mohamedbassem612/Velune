@@ -14,6 +14,7 @@ import com.nikhil.yt.innertube.models.WatchEndpoint
 import com.nikhil.yt.extensions.rankAutomix
 import com.nikhil.yt.utils.AutomixBlocklist
 import com.nikhil.yt.extensions.toMediaItem
+import com.nikhil.yt.extensions.withoutRepeats
 import com.nikhil.yt.models.MediaMetadata
 import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.withContext
@@ -46,16 +47,22 @@ class YouTubeQueue(
                 )
             }
         }
+        // The watch-next list can repeat a video, so repeats of the same id are removed first.
+        val (unique, currentIndex) = items.withoutRepeats(nextResult.currentIndex ?: 0)
         return Queue.Status(
             title = nextResult.title,
-            items = items,
-            mediaItemIndex = nextResult.currentIndex ?: 0,
+            items = unique,
+            mediaItemIndex = currentIndex,
         )
     }
 
     override fun hasNextPage(): Boolean = continuation != null
 
-    override suspend fun nextPage(): List<MediaItem> {
+    private val pages = OneAtATime()
+
+    override suspend fun nextPage(): List<MediaItem> = pages.page { loadPage() }
+
+    private suspend fun loadPage(): List<MediaItem> {
         val nextResult =
             withContext(IO) {
                 YouTube.next(endpoint, continuation).getOrThrow()
