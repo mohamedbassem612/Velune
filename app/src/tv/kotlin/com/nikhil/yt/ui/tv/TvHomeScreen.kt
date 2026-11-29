@@ -195,7 +195,7 @@ internal fun TvTrackCard(
         Column(Modifier.padding(7.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
             Box(Modifier.fillMaxWidth().height(if (radio) 92.dp else 104.dp).clip(RoundedCornerShape(7.dp)).background(TvSurface)) {
                 Icon(painterResource(R.drawable.music_note), null, Modifier.size(32.dp).align(Alignment.Center), tint = Color.White.copy(alpha = .15f))
-                AsyncImage(song.thumbnailUrl, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                AsyncImage(com.nikhil.yt.utils.songArtworkModel(song.id, song.thumbnailUrl), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                 if (radio) {
                     Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = .8f)))))
                     Icon(painterResource(R.drawable.radio), null, Modifier.align(Alignment.BottomEnd).padding(8.dp).size(22.dp), tint = Color.White)

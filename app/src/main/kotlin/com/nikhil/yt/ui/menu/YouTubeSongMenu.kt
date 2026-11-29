@@ -239,7 +239,7 @@ fun YouTubeSongMenu(
                     .clip(RoundedCornerShape(ThumbnailCornerRadius))
             ) {
                 AsyncImage(
-                    model = song.thumbnail,
+                    model = com.nikhil.yt.utils.songArtworkModel(song.id, song.thumbnail),
                     contentDescription = null,
                     modifier = Modifier
                         .fillMaxWidth()

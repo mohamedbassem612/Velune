@@ -655,7 +655,7 @@ fun Thumbnail(
                                         val fallbackCanvasUrl = canvasArtwork?.videoUrl
                                         
                                         AsyncImage(
-                                            model = item.mediaMetadata.artworkUri?.toString()?.toHighResThumbnail(),
+                                            model = com.nikhil.yt.utils.songArtworkModel(item.mediaId, item.mediaMetadata.artworkUri?.toString()?.toHighResThumbnail()),
                                             contentDescription = null,
                                             contentScale = ContentScale.FillBounds,
                                             modifier = Modifier
@@ -668,7 +668,7 @@ fun Thumbnail(
                                         )
 
                                         AsyncImage(
-                                            model = item.mediaMetadata.artworkUri?.toString()?.toHighResThumbnail(),
+                                            model = com.nikhil.yt.utils.songArtworkModel(item.mediaId, item.mediaMetadata.artworkUri?.toString()?.toHighResThumbnail()),
                                             contentDescription = null,
                                             contentScale = if (cropThumbnailToSquare) ContentScale.Crop else ContentScale.Fit,
                                             modifier = Modifier

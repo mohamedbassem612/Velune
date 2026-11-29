@@ -303,7 +303,7 @@ fun AutoPlaylistScreen(
         val thumbnailUrl = songs?.firstOrNull()?.song?.thumbnailUrl
         if (thumbnailUrl != null) {
             val request = ImageRequest.Builder(context)
-                .data(thumbnailUrl)
+                .data(com.nikhil.yt.utils.songArtworkModel(songs?.firstOrNull()?.song?.id, thumbnailUrl))
                 .size(PlayerColorExtractor.Config.IMAGE_SIZE, PlayerColorExtractor.Config.IMAGE_SIZE)
                 .allowHardware(false)
                 .build()
@@ -517,7 +517,7 @@ fun AutoPlaylistScreen(
                                         )
                                 ) {
                                     AsyncImage(
-                                        model = songs.orEmpty().firstOrNull()?.song?.thumbnailUrl,
+                                        model = songs.orEmpty().firstOrNull()?.song?.let { com.nikhil.yt.utils.songArtworkModel(it.id, it.thumbnailUrl) },
                                         contentDescription = null,
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier

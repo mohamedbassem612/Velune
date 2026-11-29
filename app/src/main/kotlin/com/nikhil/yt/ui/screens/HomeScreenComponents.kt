@@ -182,6 +182,7 @@ fun QuickPicksSection(
         ) {
             com.nikhil.yt.ui.component.RetryAsyncImage(
                 url = song.song.thumbnailUrl?.toHighResThumbnail(),
+                songId = song.id,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
@@ -800,7 +801,7 @@ fun SimilarRecommendationsTitle(
                 val shape = if (recommendation.title is Artist) CircleShape 
                     else RoundedCornerShape(ThumbnailCornerRadius)
                 AsyncImage(
-                    model = thumbnailUrl,
+                    model = com.nikhil.yt.utils.songArtworkModel((recommendation.title as? Song)?.id, thumbnailUrl),
                     contentDescription = null,
                     modifier = Modifier
                         .size(ListThumbnailSize)

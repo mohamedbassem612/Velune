@@ -315,7 +315,7 @@ fun YouTubePlaylistMenu(
                             modifier = Modifier.size(ListThumbnailSize),
                         ) {
                             AsyncImage(
-                                model = song.thumbnailUrl,
+                                model = com.nikhil.yt.utils.songArtworkModel(song.id, song.thumbnailUrl),
                                 contentDescription = null,
                                 modifier = Modifier
                                     .fillMaxSize()

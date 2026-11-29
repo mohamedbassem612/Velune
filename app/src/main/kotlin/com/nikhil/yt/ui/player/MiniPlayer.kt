@@ -169,7 +169,7 @@ private fun YtMusicMiniPlayerContent(
             verticalAlignment = Alignment.CenterVertically
         ) {
             AsyncImage(
-                model = mediaMetadata?.thumbnailUrl,
+                model = mediaMetadata?.let { com.nikhil.yt.utils.SongCover(it.id, it.thumbnailUrl) },
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
@@ -390,7 +390,7 @@ private fun LegacyMiniMediaInfo(
                 .clip(RoundedCornerShape(ThumbnailCornerRadius))
         ) {
             AsyncImage(
-                model = mediaMetadata.thumbnailUrl,
+                model = com.nikhil.yt.utils.SongCover(mediaMetadata.id, mediaMetadata.thumbnailUrl),
                 contentDescription = null,
                 contentScale = ContentScale.FillBounds,
                 modifier = Modifier
@@ -406,7 +406,7 @@ private fun LegacyMiniMediaInfo(
             )
 
             AsyncImage(
-                model = mediaMetadata.thumbnailUrl,
+                model = com.nikhil.yt.utils.SongCover(mediaMetadata.id, mediaMetadata.thumbnailUrl),
                 contentDescription = null,
                 contentScale = if (cropThumbnailToSquare) ContentScale.Crop else ContentScale.Fit,
                 modifier = Modifier
@@ -515,7 +515,7 @@ private fun FloatingMiniPlayerContent(
             )
 
             coil3.compose.AsyncImage(
-                model = mediaMetadata?.thumbnailUrl,
+                model = mediaMetadata?.let { com.nikhil.yt.utils.SongCover(it.id, it.thumbnailUrl) },
                 contentDescription = null,
                 contentScale = androidx.compose.ui.layout.ContentScale.Crop,
                 modifier = Modifier

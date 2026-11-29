@@ -5,6 +5,8 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import coil3.request.allowHardware
+import coil3.toBitmap
 import android.view.KeyEvent
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color as ComposeColor
@@ -284,7 +286,7 @@ class VeluneWidget : GlanceAppWidget() {
 }
 
 
-fun updateVeluneWidgetState(context: Context, title: String, artist: String, isPlaying: Boolean, thumbnailUrl: String?) {
+fun updateVeluneWidgetState(context: Context, title: String, artist: String, isPlaying: Boolean, thumbnailUrl: String?, songId: String? = null) {
     CoroutineScope(Dispatchers.IO).launch {
         val manager = GlanceAppWidgetManager(context)
         val glanceIds = manager.getGlanceIds(VeluneWidget::class.java)
@@ -306,9 +308,15 @@ fun updateVeluneWidgetState(context: Context, title: String, artist: String, isP
 
         if (title != oldTitle && !thumbnailUrl.isNullOrBlank()) {
             try {
-                val connection = URL(thumbnailUrl).openConnection()
-                connection.connect()
-                val bitmap = BitmapFactory.decodeStream(connection.getInputStream())
+                // Same path as every other cover: local cover, then image cache, then the network.
+                val request = coil3.request.ImageRequest.Builder(context)
+                    .data(com.nikhil.yt.utils.songArtworkModel(songId, thumbnailUrl))
+                    .size(256, 256)
+                    .allowHardware(false)
+                    .build()
+                val art = coil3.SingletonImageLoader.get(context).execute(request) as? coil3.request.SuccessResult
+                    ?: throw java.io.IOException("Widget artwork not available")
+                val bitmap = art.image.toBitmap()
                 val scaledBitmap = Bitmap.createScaledBitmap(bitmap, 256, 256, true)
 
                 val file = File(context.cacheDir, "widget_art.png")

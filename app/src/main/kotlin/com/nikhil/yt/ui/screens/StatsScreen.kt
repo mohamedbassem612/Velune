@@ -718,6 +718,7 @@ fun StatsHighlightsSection(
                 mainText = topSong.title,
                 subText = "${topSong.songCountListened} plays • ${makeTimeString(topSong.timeListened)}",
                 imageUrl = topSong.thumbnailUrl,
+                songId = topSong.id,
                 onClick = { /* Navigate to player or something? For now just no-op or maybe play? */ }
             )
         }
@@ -730,7 +731,8 @@ fun StatsHighlightCard(
     mainText: String,
     subText: String,
     imageUrl: String?,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    songId: String? = null,
 ) {
     Card(
         modifier = Modifier
@@ -749,7 +751,7 @@ fun StatsHighlightCard(
             horizontalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             AsyncImage(
-                model = imageUrl,
+                model = com.nikhil.yt.utils.songArtworkModel(songId, imageUrl),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier

@@ -1308,16 +1308,16 @@ fun PlayerBackground(
         when (playerBackground) {
             PlayerBackgroundStyle.BLUR -> {
                 AnimatedContent(
-                    targetState = mediaMetadata?.thumbnailUrl,
+                    targetState = mediaMetadata?.let { com.nikhil.yt.utils.SongCover(it.id, it.thumbnailUrl) },
                     transitionSpec = {
                         fadeIn(tween(1000)) togetherWith fadeOut(tween(1000))
                     },
                     label = ""
-                ) { thumbnailUrl ->
-                    if (thumbnailUrl != null) {
+                ) { cover ->
+                    if (cover?.url != null) {
                         Box(modifier = Modifier.fillMaxSize()) {
                             AsyncImage(
-                                model = thumbnailUrl,
+                                model = cover,
                                 contentDescription = "Blurred background",
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize().let {
@@ -1409,16 +1409,16 @@ fun PlayerBackground(
 
             PlayerBackgroundStyle.BLUR_GRADIENT -> {
                 AnimatedContent(
-                    targetState = mediaMetadata?.thumbnailUrl,
+                    targetState = mediaMetadata?.let { com.nikhil.yt.utils.SongCover(it.id, it.thumbnailUrl) },
                     transitionSpec = {
                         fadeIn(tween(1000)) togetherWith fadeOut(tween(1000))
                     },
                     label = ""
-                ) { thumbnailUrl ->
-                    if (thumbnailUrl != null) {
+                ) { cover ->
+                    if (cover?.url != null) {
                         Box(modifier = Modifier.fillMaxSize()) {
                             AsyncImage(
-                                model = thumbnailUrl,
+                                model = cover,
                                 contentDescription = "Blurred background",
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize().let {

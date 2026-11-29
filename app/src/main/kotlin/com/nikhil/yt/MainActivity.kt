@@ -648,7 +648,7 @@ class MainActivity : ComponentActivity() {
                                 val result = imageLoader.execute(
                                     ImageRequest
                                         .Builder(this@MainActivity)
-                                        .data(song.thumbnailUrl)
+                                        .data(com.nikhil.yt.utils.songArtworkModel(song.id, song.thumbnailUrl))
                                         .allowHardware(false)
                                         .build(),
                                 )

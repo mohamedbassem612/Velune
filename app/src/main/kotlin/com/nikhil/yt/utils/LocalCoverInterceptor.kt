@@ -25,6 +25,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okio.Buffer
 import okio.FileSystem
+import timber.log.Timber
 
 /**
  * Looks at every image request. If the url belongs to a song that has a local cover (inside its
@@ -63,9 +64,14 @@ class LocalCoverInterceptor(
             }
         }
         val savedLocal = local
+        log(ids.firstOrNull(), "start", "ids=$ids hasLocal=${savedLocal != null} url=$url")
         if (savedLocal != null) {
             val result = chain.withRequest(request.newBuilder().data(savedLocal.second).memoryCacheKey("cover:${savedLocal.first}").build()).proceed()
-            if (result is SuccessResult) return result
+            if (result is SuccessResult) {
+                log(savedLocal.first, if (savedLocal.second is CoverBytes) "mp3-embedded" else "covers-folder", null)
+                return result
+            }
+            log(savedLocal.first, "local-failed", (result as? ErrorResult)?.throwable.toString())
         }
         val id = ids.firstOrNull()
         val cacheKey = request.diskCacheKey ?: id?.let { "song-cover:$it" } ?: url?.let(ArtworkIdentity::canonical)
@@ -85,11 +91,26 @@ class LocalCoverInterceptor(
                     if (id != null) withContext(Dispatchers.IO) {
                         if (file.length() <= 2 * 1024 * 1024) CoverStore.saveBytes(appContext, id, file.readBytes())
                     }
+                    log(id, "image-cache", key)
                     return result
                 }
             }
         }
-        val result = proceedAndHeal(remoteChain, url.orEmpty())
+        // Network step: the url the UI asked for first, then the other urls of the same artwork.
+        val candidates = (listOfNotNull(url) +
+            ids.flatMap { CoverStore.urlsForId(appContext, it) } +
+            url.orEmpty().let(ArtworkIdentity::fallbackUrls))
+            .filter { it.startsWith("http") }.distinct().take(MAX_NETWORK_CANDIDATES)
+        var result: ImageResult = proceedAndHeal(remoteChain, url.orEmpty())
+        logFetch(id, url.orEmpty(), result)
+        for (candidate in candidates) {
+            if (result is SuccessResult) break
+            if (candidate == url) continue
+            val next = request.newBuilder().data(candidate).diskCacheKey(cacheKey).build()
+            val attempt = proceedAndHeal(chain.withRequest(next), candidate)
+            logFetch(id, candidate, attempt)
+            if (attempt is SuccessResult) result = attempt
+        }
         if (result is SuccessResult && id != null && cacheKey != null) withContext(Dispatchers.IO) {
             cache?.openSnapshot(cacheKey)?.use { snapshot ->
                 val file = java.io.File(snapshot.data.toString())
@@ -97,6 +118,21 @@ class LocalCoverInterceptor(
             }
         }
         return result
+    }
+
+    private companion object {
+        const val MAX_NETWORK_CANDIDATES = 4
+        const val LOG_TAG = "ArtworkSrc"
+    }
+
+    /** One line per image: which source gave it (or why every source failed). Filter with tag ArtworkSrc. */
+    private fun log(id: String?, source: String, detail: String?) {
+        Timber.tag(LOG_TAG).d("id=%s source=%s %s", id ?: "-", source, detail.orEmpty())
+    }
+
+    private fun logFetch(id: String?, url: String, result: ImageResult) {
+        if (result is SuccessResult) log(id, "url-fetch", url)
+        else log(id, "url-fetch-failed", "$url -> ${(result as? ErrorResult)?.throwable}")
     }
 
     /**

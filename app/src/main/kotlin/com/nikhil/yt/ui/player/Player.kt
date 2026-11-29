@@ -271,7 +271,7 @@ fun LegacyBottomSheetPlayer(
                     gradientColors = cachedColors
                 } else {
                     val request = ImageRequest.Builder(context)
-                        .data(currentMetadata.thumbnailUrl)
+                        .data(com.nikhil.yt.utils.songArtworkModel(currentMetadata.id, currentMetadata.thumbnailUrl))
                         .size(
                             PlayerColorExtractor.Config.IMAGE_SIZE,
                             PlayerColorExtractor.Config.IMAGE_SIZE
@@ -857,7 +857,7 @@ private fun MetroPlayerContent(
             val coverSize = minOf(maxWidth, maxHeight)
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 coil3.compose.AsyncImage(
-                    model = mediaMetadata.thumbnailUrl?.toHighResThumbnail(),
+                    model = com.nikhil.yt.utils.SongCover(mediaMetadata.id, mediaMetadata.thumbnailUrl?.toHighResThumbnail()),
                     contentDescription = null,
                     contentScale = androidx.compose.ui.layout.ContentScale.Crop,
                     modifier = Modifier.size(coverSize).clip(RoundedCornerShape(16.dp))

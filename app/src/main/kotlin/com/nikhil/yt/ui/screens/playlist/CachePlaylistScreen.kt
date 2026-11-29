@@ -209,7 +209,7 @@ fun CachePlaylistScreen(
         val thumbnailUrl = cachedSongs.firstOrNull()?.thumbnailUrl
         if (thumbnailUrl != null) {
             val request = ImageRequest.Builder(context)
-                .data(thumbnailUrl)
+                .data(com.nikhil.yt.utils.songArtworkModel(cachedSongs.firstOrNull()?.id, thumbnailUrl))
                 .size(PlayerColorExtractor.Config.IMAGE_SIZE, PlayerColorExtractor.Config.IMAGE_SIZE)
                 .allowHardware(false)
                 .build()
@@ -430,7 +430,7 @@ fun CachePlaylistScreen(
                                     )
                             ) {
                                 AsyncImage(
-                                    model = filteredSongs.firstOrNull()?.item?.thumbnailUrl,
+                                    model = filteredSongs.firstOrNull()?.item?.let { com.nikhil.yt.utils.songArtworkModel(it.id, it.thumbnailUrl) },
                                     contentDescription = null,
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier

@@ -218,7 +218,7 @@ fun LyricsScreen(
                     gradientColors = cachedColors
                 } else {
                     val request = ImageRequest.Builder(context)
-                        .data(mediaMetadata.thumbnailUrl)
+                        .data(com.nikhil.yt.utils.songArtworkModel(mediaMetadata.id, mediaMetadata.thumbnailUrl))
                         .size(Size(PlayerColorExtractor.Config.IMAGE_SIZE, PlayerColorExtractor.Config.IMAGE_SIZE))
                         .allowHardware(false)
                         .memoryCacheKey("gradient_${mediaMetadata.id}")

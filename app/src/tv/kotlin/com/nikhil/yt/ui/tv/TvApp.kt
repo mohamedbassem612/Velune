@@ -163,7 +163,7 @@ fun TvApp(
                     // The artwork stays behind the shelves and fades into the fixed left rail.
                     if (page == TvPage.Home && hero?.thumbnailUrl != null) {
                         AsyncImage(
-                            hero.thumbnailUrl?.toHighResThumbnail(), null,
+                            com.nikhil.yt.utils.songArtworkModel(hero.id, hero.thumbnailUrl?.toHighResThumbnail()), null,
                             Modifier.align(Alignment.TopEnd).fillMaxWidth(.82f).fillMaxHeight(.86f),
                             contentScale = ContentScale.Crop, alpha = .73f,
                         )
@@ -380,7 +380,7 @@ private fun TvPlayer(connection: PlayerConnection?, onExpand: () -> Unit) {
             Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Box(Modifier.size(42.dp).clip(RoundedCornerShape(7.dp)).background(TvSurface)) {
                     Icon(painterResource(R.drawable.music_note), null, Modifier.align(Alignment.Center).size(22.dp), tint = Color.White.copy(alpha = .2f))
-                    AsyncImage(track?.thumbnailUrl, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                    AsyncImage(track?.let { com.nikhil.yt.utils.SongCover(it.id, it.thumbnailUrl) }, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                 }
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(track?.title ?: stringResource(R.string.tv_no_track), maxLines = 1, overflow = TextOverflow.Ellipsis, color = Color.White, fontSize = 14.sp)

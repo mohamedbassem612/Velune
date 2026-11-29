@@ -125,7 +125,7 @@ fun CurrentSongHeader(
         ) {
             // Album art thumbnail
             AsyncImage(
-                model = mediaMetadata?.thumbnailUrl,
+                model = mediaMetadata?.let { com.nikhil.yt.utils.SongCover(it.id, it.thumbnailUrl) },
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier

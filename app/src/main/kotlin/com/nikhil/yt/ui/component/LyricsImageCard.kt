@@ -165,7 +165,7 @@ fun LyricsImageCard(
 
     val artworkPainter = rememberAsyncImagePainter(
         ImageRequest.Builder(context)
-            .data(mediaMetadata.thumbnailUrl)
+            .data(com.nikhil.yt.utils.songArtworkModel(mediaMetadata.id, mediaMetadata.thumbnailUrl))
             .crossfade(true)
             .build()
     )

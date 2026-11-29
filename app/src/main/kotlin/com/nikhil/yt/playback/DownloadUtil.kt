@@ -230,8 +230,7 @@ constructor(
                                 try {
                                     val song = database.getSongsByIds(listOf(download.request.id)).firstOrNull() ?: return@launch
                                     song.song.thumbnailUrl?.let { url ->
-                                        coil3.SingletonImageLoader.get(appContext).execute(
-                                            coil3.request.ImageRequest.Builder(appContext).data(url).build())
+                                        com.nikhil.yt.utils.CoverStore.saveFromUrl(appContext, song.song.id, url)
                                     }
                                     if (database.lyrics(song.song.id).first() == null) {
                                         val text = lyricsHelper.getLyrics(song.toMediaMetadata())

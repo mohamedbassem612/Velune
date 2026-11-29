@@ -4150,7 +4150,8 @@ class MusicService :
                 title = currentMetadata?.title ?: "Not Playing",
                 artist = currentMetadata?.artists?.joinToString(", ") { it.name } ?: "Velune",
                 isPlaying = isPlaying,
-                thumbnailUrl = currentMetadata?.thumbnailUrl
+                thumbnailUrl = currentMetadata?.thumbnailUrl,
+                songId = currentMetadata?.id
             )
 
 

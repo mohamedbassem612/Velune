@@ -1300,7 +1300,7 @@ private fun PremiumTopSongStoryCard(
     onClick: () -> Unit,
     onLongClick: () -> Unit
 ) {
-    val imageModel = rememberShareSafeImageRequest(song.thumbnailUrl)
+    val imageModel = rememberShareSafeImageRequest(com.nikhil.yt.utils.songArtworkModel(song.id, song.thumbnailUrl))
 
     Box(
         modifier = Modifier

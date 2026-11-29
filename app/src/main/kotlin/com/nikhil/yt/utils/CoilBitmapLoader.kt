@@ -63,14 +63,19 @@ class CoilBitmapLoader(
     }
 
     private fun artworkRequest(metadata: MediaMetadata): ArtworkRequest? {
-        metadata.artworkUri?.takeIf { it != Uri.EMPTY }?.let { return ArtworkRequest(uri = it) }
+        val songId = metadata.extras?.getString(ExtraArtworkSongId)?.takeIf { it.isNotBlank() }
+        // Keep the song id next to the url so the local cover is found before the network.
+        metadata.artworkUri?.takeIf { it != Uri.EMPTY }?.let { return ArtworkRequest(uri = it, songId = songId) }
         // Connect can provide a song ID without a thumbnail URL.
-        return metadata.extras?.getString(ExtraArtworkSongId)?.takeIf { it.isNotBlank() }
-            ?.let { ArtworkRequest(songId = it) }
+        return songId?.let { ArtworkRequest(songId = it) }
     }
 
     private suspend fun fetchBitmap(artworkRequest: ArtworkRequest): Bitmap {
-        val source = artworkRequest.uri ?: checkNotNull(artworkRequest.songId).let { id ->
+        val requestedId = artworkRequest.songId
+        val requestedUri = artworkRequest.uri
+        val source: Any = if (requestedUri != null && requestedId != null) {
+            SongCover(requestedId, requestedUri.toString())
+        } else requestedUri ?: checkNotNull(requestedId).let { id ->
             val url = CoverStore.urlsForId(context, id).firstOrNull()
                 ?: id.takeIf { it.matches(Regex("[A-Za-z0-9_-]{11}")) }
                     ?.let { "https://i.ytimg.com/vi/$it/hqdefault.jpg" }
