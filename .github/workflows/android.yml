@@ -113,6 +113,31 @@ jobs:
           cp app/build/outputs/apk/mobileUniversal/release/*.apk "dist/$APK_TAG.apk"
           cp app/build/outputs/apk/tvUniversal/release/*.apk "dist/velune-tv-v$RELEASE_VERSION_NAME.apk"
 
+      - name: Verify signed APK identities for in-place updates
+        if: github.event_name != 'pull_request'
+        shell: bash
+        run: |
+          set -euo pipefail
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          # Public signing certificate SHA-256 from the published Velune v1.4.5 APK.
+          release_signer=38225cfacb43908efec53538ea7c8337aca40be341daf3617468d18185fd932b
+          verify_apk() {
+            local apk="$1" package="$2" identity certs
+            identity="$("$tools/aapt" dump badging "$apk" | sed -n '1p')"
+            if [[ "$identity" != "package: name='$package' versionCode='$RELEASE_VERSION_CODE' versionName="* ]]; then
+              echo "::error file=$apk::Expected package $package and version code $RELEASE_VERSION_CODE"
+              return 1
+            fi
+            certs="$("$tools/apksigner" verify --print-certs "$apk" |
+              sed -n 's/^Signer #[0-9]* certificate SHA-256 digest: //p')"
+            if [[ "$certs" != "$release_signer" ]]; then
+              echo "::error file=$apk::Signing certificate does not match the published Velune release"
+              return 1
+            fi
+          }
+          verify_apk "dist/$APK_TAG.apk" com.nikhil.yt
+          verify_apk "dist/velune-tv-v$RELEASE_VERSION_NAME.apk" com.nikhil.yt.tv
+
       - name: Upload Release APK artifact
         if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4

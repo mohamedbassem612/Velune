@@ -10,6 +10,8 @@
     <string name="music_unknown_artist">فنان غير معروف</string>
     <string name="music_search_retry">تعذّر البحث أونلاين. حاول مرة تانية</string>
     <string name="music_search_no_played_songs">الأغاني اللي شغّلتها من البحث هتظهر هنا.</string>
+    <string name="music_search_keyword_history">عمليات البحث الأخيرة</string>
+    <string name="music_search_no_keywords">لسه مفيش كلمات بحث محفوظة.</string>
     <string name="music_search_hint">أغاني، فنانون، ألبومات…</string>
     <string name="music_search_empty">اكتشف أغنيتك المفضّلة التالية</string>
     <string name="music_search_description">ابحث عن الموسيقى على الإنترنت أو في مكتبتك.</string>

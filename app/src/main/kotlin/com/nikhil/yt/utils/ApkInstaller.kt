@@ -2,6 +2,8 @@ package com.nikhil.yt.utils
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -25,15 +27,38 @@ object ApkInstaller {
 
     private fun directory(context: Context) = File(context.filesDir, "updates")
 
-    private fun version(info: android.content.pm.PackageInfo): Long =
+    private fun version(info: PackageInfo): Long =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.longVersionCode else info.versionCode.toLong()
 
+    @Suppress("DEPRECATION")
+    private fun matchesSigningCertificate(installed: PackageInfo, archive: PackageInfo): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val installedSigners = installed.signingInfo?.apkContentsSigners?.toSet().orEmpty()
+            val archiveSigning = archive.signingInfo ?: return false
+            val archiveSigners = archiveSigning.apkContentsSigners?.toSet().orEmpty()
+            if (installedSigners.isEmpty() || archiveSigners.isEmpty()) return false
+            return installedSigners == archiveSigners ||
+                (installedSigners.size == 1 && !archiveSigning.hasMultipleSigners() &&
+                    archiveSigning.signingCertificateHistory?.contains(installedSigners.single()) == true)
+        }
+        val installedSigners = installed.signatures?.toSet().orEmpty()
+        return installedSigners.isNotEmpty() && installedSigners == archive.signatures?.toSet()
+    }
+
+    @Suppress("DEPRECATION")
     private fun validate(context: Context, file: File) {
         val manager = context.packageManager
-        val installed = manager.getPackageInfo(context.packageName, 0)
-        val archive = manager.getPackageArchiveInfo(file.absolutePath, 0)
+        val signingFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            PackageManager.GET_SIGNING_CERTIFICATES
+        } else {
+            PackageManager.GET_SIGNATURES
+        }
+        val installed = manager.getPackageInfo(context.packageName, signingFlags)
+        val archive = manager.getPackageArchiveInfo(file.absolutePath, signingFlags)
         if (archive == null || !isCompatibleUpdatePackage(
-                installed.packageName, version(installed), archive.packageName, version(archive))) {
+                installed.packageName, version(installed), archive.packageName, version(archive)) ||
+            !matchesSigningCertificate(installed, archive)
+        ) {
             throw InvalidUpdatePackageException()
         }
     }

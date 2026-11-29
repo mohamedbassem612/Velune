@@ -23,6 +23,7 @@ import com.nikhil.yt.utils.AutomixCandidate
 import com.nikhil.yt.utils.AutomixFilter
 
 const val ExtraIsMusicVideo = "com.nikhil.yt.extra.IS_MUSIC_VIDEO"
+internal const val ExtraArtworkSongId = "com.nikhil.yt.extra.ARTWORK_SONG_ID"
 
 val MediaItem.metadata: MediaMetadata?
     get() = localConfiguration?.tag as? MediaMetadata
@@ -53,10 +54,13 @@ fun Song.toMediaItem() =
                 .setTitle(song.title)
                 .setSubtitle(artists.joinToString { it.name })
                 .setArtist(artists.joinToString { it.name })
-                .setArtworkUri(song.thumbnailUrl?.toUri())
+                .setArtworkUri(song.thumbnailUrl?.takeIf { it.isNotBlank() }?.toUri())
                 .setAlbumTitle(song.albumName)
                 .setMediaType(MEDIA_TYPE_MUSIC)
-                .setExtras(Bundle().apply { putBoolean(ExtraIsMusicVideo, false) })
+                .setExtras(Bundle().apply {
+                    putBoolean(ExtraIsMusicVideo, false)
+                    putString(ExtraArtworkSongId, song.id)
+                })
                 .build(),
         ).build()
 
@@ -73,10 +77,13 @@ fun SongItem.toMediaItem() =
                 .setTitle(title)
                 .setSubtitle(artists.joinToString { it.name })
                 .setArtist(artists.joinToString { it.name })
-                .setArtworkUri(thumbnail.toUri())
+                .setArtworkUri(thumbnail.takeIf { it.isNotBlank() }?.toUri())
                 .setAlbumTitle(album?.name)
                 .setMediaType(MEDIA_TYPE_MUSIC)
-                .setExtras(Bundle().apply { putBoolean(ExtraIsMusicVideo, isMusicVideo()) })
+                .setExtras(Bundle().apply {
+                    putBoolean(ExtraIsMusicVideo, isMusicVideo())
+                    putString(ExtraArtworkSongId, id)
+                })
                 .build(),
         ).build()
 
@@ -93,10 +100,13 @@ fun MediaMetadata.toMediaItem() =
                 .setTitle(title)
                 .setSubtitle(artists.joinToString { it.name })
                 .setArtist(artists.joinToString { it.name })
-                .setArtworkUri(thumbnailUrl?.toUri())
+                .setArtworkUri(thumbnailUrl?.takeIf { it.isNotBlank() }?.toUri())
                 .setAlbumTitle(album?.title)
                 .setMediaType(MEDIA_TYPE_MUSIC)
-                .setExtras(Bundle().apply { putBoolean(ExtraIsMusicVideo, false) })
+                .setExtras(Bundle().apply {
+                    putBoolean(ExtraIsMusicVideo, false)
+                    putString(ExtraArtworkSongId, id)
+                })
                 .build(),
         ).build()
 

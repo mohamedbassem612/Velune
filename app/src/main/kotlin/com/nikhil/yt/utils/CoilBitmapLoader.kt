@@ -9,6 +9,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.util.BitmapLoader
 import coil3.imageLoader
 import coil3.request.ErrorResult
@@ -17,6 +18,7 @@ import coil3.request.SuccessResult
 import coil3.request.allowHardware
 import coil3.toBitmap
 import com.google.common.util.concurrent.ListenableFuture
+import com.nikhil.yt.extensions.ExtraArtworkSongId
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -29,11 +31,13 @@ class CoilBitmapLoader(
     private val context: Context,
     private val scope: CoroutineScope,
 ) : BitmapLoader {
+    private data class ArtworkRequest(val uri: Uri? = null, val songId: String? = null)
+
     private val maxIconSizePx = (context.resources.displayMetrics.density * 128f)
         .roundToInt().coerceIn(128, 512)
     // Six prepared software bitmaps retain recent/adjacent covers without keeping the whole queue.
-    private val artwork = ArtworkLoadCache<Uri, Bitmap>(maxEntries = 6) { uri ->
-        scope.future(Dispatchers.IO) { fetchBitmap(uri) }
+    private val artwork = ArtworkLoadCache<ArtworkRequest, Bitmap>(maxEntries = 6) { request ->
+        scope.future(Dispatchers.IO) { fetchBitmap(request) }
     }
 
     override fun supportsMimeType(mimeType: String): Boolean = mimeType.startsWith("image/")
@@ -45,18 +49,38 @@ class CoilBitmapLoader(
                 ?: throw IOException("Could not decode notification artwork")
         }
 
-    override fun loadBitmap(uri: Uri): ListenableFuture<Bitmap> = artwork.get(uri)
+    override fun loadBitmap(uri: Uri): ListenableFuture<Bitmap> = artwork.get(ArtworkRequest(uri = uri))
 
-    fun prefetch(uris: List<Uri>) {
-        uris.distinct().forEach { artwork.prefetch(it) }
+    override fun loadBitmapFromMetadata(metadata: MediaMetadata): ListenableFuture<Bitmap>? {
+        metadata.artworkData?.let { return decodeBitmap(it) }
+        return artworkRequest(metadata)?.let(artwork::get)
     }
 
-    private suspend fun fetchBitmap(uri: Uri): Bitmap {
+    fun prefetch(items: List<MediaMetadata>) {
+        items.mapNotNull { metadata ->
+            if (metadata.artworkData == null) artworkRequest(metadata) else null
+        }.distinct().forEach { artwork.prefetch(it) }
+    }
+
+    private fun artworkRequest(metadata: MediaMetadata): ArtworkRequest? {
+        metadata.artworkUri?.takeIf { it != Uri.EMPTY }?.let { return ArtworkRequest(uri = it) }
+        // Connect can provide a song ID without a thumbnail URL.
+        return metadata.extras?.getString(ExtraArtworkSongId)?.takeIf { it.isNotBlank() }
+            ?.let { ArtworkRequest(songId = it) }
+    }
+
+    private suspend fun fetchBitmap(artworkRequest: ArtworkRequest): Bitmap {
+        val source = artworkRequest.uri ?: checkNotNull(artworkRequest.songId).let { id ->
+            val url = CoverStore.urlsForId(context, id).firstOrNull()
+                ?: id.takeIf { it.matches(Regex("[A-Za-z0-9_-]{11}")) }
+                    ?.let { "https://i.ytimg.com/vi/$it/hqdefault.jpg" }
+            SongCover(id, url)
+        }
         var lastFailure: Throwable? = null
         for (attempt in 1..3) {
             try {
                 val request = ImageRequest.Builder(context)
-                    .data(uri)
+                    .data(source)
                     .allowHardware(false)
                     .size(maxIconSizePx, maxIconSizePx)
                     .build()

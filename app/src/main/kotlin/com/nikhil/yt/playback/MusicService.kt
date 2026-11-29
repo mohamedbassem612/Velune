@@ -4700,7 +4700,7 @@ class MusicService :
         if (!::notificationBitmapLoader.isInitialized) return
         val indices = listOf(player.currentMediaItemIndex, player.nextMediaItemIndex, player.previousMediaItemIndex)
         notificationBitmapLoader.prefetch(indices.distinct().mapNotNull { index ->
-            if (index in 0 until player.mediaItemCount) player.getMediaItemAt(index).mediaMetadata.artworkUri else null
+            if (index in 0 until player.mediaItemCount) player.getMediaItemAt(index).mediaMetadata else null
         })
     }
 

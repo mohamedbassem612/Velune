@@ -10,6 +10,8 @@
     <string name="music_unknown_artist">Unknown artist</string>
     <string name="music_search_retry">Online search failed. Try again</string>
     <string name="music_search_no_played_songs">Songs you play from search appear here.</string>
+    <string name="music_search_keyword_history">Recent searches</string>
+    <string name="music_search_no_keywords">No recent searches yet.</string>
     <string name="music_search_hint">Songs, artists, albums…</string>
     <string name="music_search_empty">Your next favorite is a search away</string>
     <string name="music_search_description">Find music online or in your library.</string>

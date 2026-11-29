@@ -43,6 +43,8 @@ You can also follow releases with [Obtainium](https://apps.obtainium.imranr.dev/
 
 Updates: release builds check GitHub for a newer version when the app is opened (at most every 12 hours). If one is found, the app offers to download it and hands the APK to the Android installer. You still tap Install yourself, and the update must be signed with the same key as the installed app.
 
+Install updates over the existing Velune app to keep your settings and library. If Android reports a signing conflict, keep the current app installed and get an update from the same source.
+
 ## Features
 
 Playback

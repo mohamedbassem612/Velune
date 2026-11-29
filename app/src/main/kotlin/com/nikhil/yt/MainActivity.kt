@@ -171,6 +171,7 @@ import com.nikhil.yt.utils.isOnlineNow
 import com.nikhil.yt.utils.onlineFlow
 import com.nikhil.yt.constants.NavigationResizeDurationMillis
 import com.nikhil.yt.constants.NavigationBarHeight
+import com.nikhil.yt.constants.PauseSearchHistoryKey
 import com.nikhil.yt.constants.PureBlackKey
 import com.nikhil.yt.constants.SlimNavBarHeight
 import com.nikhil.yt.constants.SlimNavBarKey
@@ -180,6 +181,7 @@ import com.nikhil.yt.constants.StopMusicOnTaskClearKey
 import com.nikhil.yt.constants.UseNewMiniPlayerDesignKey
 import com.nikhil.yt.constants.UseSystemFontKey
 import com.nikhil.yt.db.MusicDatabase
+import com.nikhil.yt.db.entities.SearchHistory
 import com.nikhil.yt.innertube.YouTube
 import com.nikhil.yt.innertube.models.SongItem
 import com.nikhil.yt.extensions.toMediaItem
@@ -205,8 +207,8 @@ import com.nikhil.yt.ui.menu.YouTubeSongMenu
 import com.nikhil.yt.ui.player.BottomSheetPlayer
 import com.nikhil.yt.ui.screens.Screens
 import com.nikhil.yt.ui.screens.navigationBuilder
-import com.nikhil.yt.ui.screens.search.MusicSearchScreen
 import com.nikhil.yt.ui.screens.search.OnlineSearchScreen
+import com.nikhil.yt.ui.screens.search.SearchKeywordHistory
 import com.nikhil.yt.ui.screens.settings.DarkMode
 import com.nikhil.yt.ui.screens.settings.DiscordPresenceManager
 import com.nikhil.yt.ui.screens.settings.NavigationTab
@@ -752,6 +754,7 @@ class MainActivity : ComponentActivity() {
                     val isSearchResults = currentRoute?.startsWith("search/") == true
                     val isSearchScreen = currentRoute == Screens.Search.route || isSearchResults
                     var requestSearchFocus by remember { mutableStateOf(false) }
+                    val pauseSearchHistory by rememberPreference(PauseSearchHistoryKey, defaultValue = false)
 
                     val onSearch: (String) -> Unit = { text ->
                         val term = text.trim()
@@ -761,6 +764,9 @@ class MainActivity : ComponentActivity() {
                             navController.navigate("search/${Uri.encode(term)}") {
                                 popUpTo(Screens.Search.route)
                                 launchSingleTop = true
+                            }
+                            if (!pauseSearchHistory) {
+                                database.query { insert(SearchHistory(query = term)) }
                             }
                         }
                     }
@@ -978,6 +984,7 @@ class MainActivity : ComponentActivity() {
                         when {
                             screen == Screens.Search && isSelected -> {
                                 if (!wasPlayerExpanded) {
+                                    onQueryChange(TextFieldValue())
                                     onActiveChange(true)
                                     requestSearchFocus = true
                                 }
@@ -1221,7 +1228,12 @@ class MainActivity : ComponentActivity() {
                                                 bottom = playerAwareWindowInsets.asPaddingValues().calculateBottomPadding(),
                                             )
                                             if (query.text.isBlank()) {
-                                                MusicSearchScreen(navController, searchPadding)
+                                                SearchKeywordHistory(
+                                                    onSearch = onSearch,
+                                                    onQueryChange = onQueryChange,
+                                                    pureBlack = pureBlack,
+                                                    contentPadding = searchPadding,
+                                                )
                                             } else {
                                                 OnlineSearchScreen(
                                                     query = query.text,

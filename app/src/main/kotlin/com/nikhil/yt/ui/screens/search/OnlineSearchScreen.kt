@@ -36,10 +36,12 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.navigation.NavController
 import com.nikhil.yt.innertube.models.*
+import com.nikhil.yt.LocalDatabase
 import com.nikhil.yt.LocalPlayerConnection
 import com.nikhil.yt.R
 import com.nikhil.yt.models.toMediaMetadata
 import com.nikhil.yt.playback.queues.YouTubeQueue
+import com.nikhil.yt.ui.component.EmptyPlaceholder
 import com.nikhil.yt.ui.component.offlineSongClick
 import com.nikhil.yt.ui.component.LocalMenuState
 import com.nikhil.yt.ui.component.YouTubeListItem
@@ -52,6 +54,39 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import androidx.compose.ui.graphics.Color
+
+@Composable
+internal fun SearchKeywordHistory(
+    onSearch: (String) -> Unit,
+    onQueryChange: (TextFieldValue) -> Unit,
+    pureBlack: Boolean,
+    contentPadding: PaddingValues,
+) {
+    val database = LocalDatabase.current
+    val history by remember(database) { database.searchHistory() }.collectAsState(initial = null)
+
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = contentPadding) {
+        val entries = history ?: return@LazyColumn
+        if (entries.isEmpty()) {
+            item {
+                EmptyPlaceholder(R.drawable.history, stringResource(R.string.music_search_no_keywords))
+            }
+        } else {
+            item { SearchSectionTitle(stringResource(R.string.music_search_keyword_history)) }
+            items(entries, key = { it.id }) { entry ->
+                SuggestionItem(
+                    query = entry.query,
+                    onClick = { onSearch(entry.query) },
+                    onFillTextField = {
+                        onQueryChange(TextFieldValue(entry.query, TextRange(entry.query.length)))
+                    },
+                    pureBlack = pureBlack,
+                    isHistory = true,
+                )
+            }
+        }
+    }
+}
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalComposeUiApi::class, ExperimentalMaterial3Api::class)
 @Composable
@@ -292,7 +327,8 @@ private fun SuggestionItem(
     query: String,
     onClick: () -> Unit,
     onFillTextField: () -> Unit,
-    pureBlack: Boolean
+    pureBlack: Boolean,
+    isHistory: Boolean = false,
 ) {
     val iconContainerColor = if (pureBlack) {
         Color.White.copy(alpha = 0.08f)
@@ -323,7 +359,7 @@ private fun SuggestionItem(
                 )
         ) {
             Icon(
-                painterResource(R.drawable.search),
+                painterResource(if (isHistory) R.drawable.history else R.drawable.search),
                 contentDescription = null,
                 tint = iconTint,
                 modifier = Modifier.size(20.dp)
