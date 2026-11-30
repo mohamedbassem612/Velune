@@ -206,7 +206,10 @@ void ConnectHost::receive(ConnectPeer *p, QJsonObject m) {
         p->mediaVersion = m["mediaVersion"].toInt();
         p->assetVersion = m["assetVersion"].toInt();
         const bool requested = m["startPlayback"].toBool();
-        if ((requested && !initial["queue"].toArray().isEmpty() && transferId.isEmpty()) || state.isEmpty()) {
+        const auto attached = peerInfo();
+        const bool canSeedQueue = attached.size() == 1 || state["queue"].toArray().isEmpty();
+        if ((requested && canSeedQueue && !initial["queue"].toArray().isEmpty() && transferId.isEmpty()) ||
+            state.isEmpty()) {
             state = initial;
             state["sessionId"] = token();
             state["rendererId"] = p->id;
@@ -254,7 +257,7 @@ void ConnectHost::receive(ConnectPeer *p, QJsonObject m) {
         send(p, {{"type", "ack"}, {"commandId", commandId}, {"ok", valid}});
     } else if (type == "transfer" && sessionEnvelope(m, state)) {
         const auto target = m["target"].toString();
-        if (target == id || target == p->id)
+        if (target == id || peer(target))
             transfer(target);
     } else if ((type == "ready" || type == "failed" || type == "released") && sessionEnvelope(m, state) &&
                !transferId.isEmpty() && m["transferId"].toString() == transferId) {
@@ -285,6 +288,7 @@ void ConnectHost::update(QJsonObject s) {
     broadcast();
 }
 void ConnectHost::broadcast() {
+    const auto devices = peerInfo();
     for (auto p : peers)
         if (p->attached) {
             auto s = state;
@@ -293,7 +297,7 @@ void ConnectHost::broadcast() {
                 s.remove("queue");
                 s.remove("order");
             }
-            send(p, {{"type", "state"}, {"hostId", id}, {"state", s}});
+            send(p, {{"type", "state"}, {"hostId", id}, {"devices", devices}, {"state", s}});
             p->queueRevision = qint64(state["queueRevision"].toDouble());
             p->session = state["sessionId"].toString();
         }
@@ -332,19 +336,20 @@ void ConnectHost::publishLibrary(ConnectPeer *p) {
     send(p, {{"type", "library"}, {"exchangeId", p->exchange}, {"snapshot", snapshot}});
 }
 void ConnectHost::transfer(QString target) {
-    if (!transferId.isEmpty() || target == state["rendererId"].toString() || state["index"].toInt(-1) < 0 ||
+    if (!transferId.isEmpty() || state.isEmpty() || target == state["rendererId"].toString() ||
         (target != id && !peer(target)))
         return;
     source = state["rendererId"].toString();
-    if (source != id && !peer(source)) {
-        if (target != id) {
+    const bool empty = state["queue"].toArray().isEmpty();
+    if (empty || (source != id && !peer(source))) {
+        if (!empty && target != id) {
             emit error("Reconnect the current playback device before transferring.");
             return;
         }
         // An explicit choice can recover the last paused checkpoint after its renderer left.
         const auto previous = state;
         state["playing"] = false;
-        state["rendererId"] = id;
+        state["rendererId"] = target;
         state["epoch"] = state["epoch"].toDouble() + 1;
         state["revision"] = state["revision"].toDouble() + 1;
         if (!persist()) {
@@ -355,6 +360,8 @@ void ConnectHost::transfer(QString target) {
         broadcast();
         return;
     }
+    if (state["index"].toInt(-1) < 0)
+        return;
     destination = target;
     transferId = token();
     before = state;
@@ -530,6 +537,8 @@ void ConnectHost::lost(ConnectPeer *p) {
         s["playing"] = false;
         update(s);
         persist();
+    } else if (!state.isEmpty()) {
+        broadcast();
     }
     emit availabilityChanged();
 }

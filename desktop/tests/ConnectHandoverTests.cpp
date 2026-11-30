@@ -121,6 +121,46 @@ class ConnectHandoverTests : public QObject {
         return result;
     }
   private slots:
+    void threeDevicesShareRendererTrackAndSeek() {
+        Device coordinator, phone, computer;
+        const auto songs = tracks();
+        for (auto device : {&coordinator, &phone, &computer})
+            device->cache(songs);
+        phone.music.play(songs, 1);
+        const auto port = coordinator.client.listeningPort();
+        const auto id = coordinator.client.identity();
+        phone.client.attach("127.0.0.1", port, id);
+        QTRY_VERIFY_WITH_TIMEOUT(coordinator.client.rendersLocally() && coordinator.audio->playing, 6000);
+        const auto session = coordinator.client.playback()["sessionId"].toString();
+
+        computer.music.play(songs, 2);
+        computer.client.attach("127.0.0.1", port, id, false);
+        QTRY_VERIFY(computer.client.connected() && phone.client.peerInfo().size() == 2);
+        QCOMPARE(computer.client.playback()["sessionId"].toString(), session);
+        QCOMPARE(computer.client.playback()["index"].toInt(), 1);
+        QVERIFY(!computer.audio->playing);
+
+        computer.music.seek(56000);
+        QTRY_COMPARE(phone.client.playback()["position"].toInt(), 56000);
+        QCOMPARE(coordinator.audio->pos, 56000);
+        phone.client.chooseOutput(computer.client.identity());
+        QTRY_VERIFY_WITH_TIMEOUT(computer.client.rendersLocally() && computer.audio->playing, 6000);
+        QVERIFY(!coordinator.audio->playing);
+        QVERIFY(!phone.audio->playing);
+        QCOMPARE(computer.audio->pos, 56000);
+        QTRY_COMPARE(phone.client.playback()["rendererId"].toString(), computer.client.identity());
+
+        coordinator.music.seek(93000);
+        QTRY_COMPARE(phone.client.playback()["position"].toInt(), 93000);
+        QCOMPARE(computer.audio->pos, 93000);
+        phone.music.action("next");
+        QTRY_COMPARE(coordinator.client.playback()["song"].toObject()["id"].toString(), songs[2].id);
+        QTRY_COMPARE(phone.client.playback()["song"].toObject()["id"].toString(), songs[2].id);
+        QCOMPARE(computer.music.playback()["song"].toObject()["id"].toString(), songs[2].id);
+        phone.client.detach();
+        QTRY_COMPARE(computer.client.peerInfo().size(), 1);
+        QVERIFY(computer.audio->playing);
+    }
     void roundTripAndAndroidCommands() {
         Device host, source;
         auto songs = tracks();

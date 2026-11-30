@@ -11,6 +11,7 @@
 #include <QSaveFile>
 #include <QSysInfo>
 #include <QUuid>
+#include <algorithm>
 #include <openssl/evp.h>
 #include <openssl/pem.h>
 #include <openssl/rsa.h>
@@ -125,7 +126,7 @@ ConnectClient::ConnectClient(Library *l, QObject *parent) : QObject(parent), lib
             return;
         state = s;
         emit stateChanged(state);
-        emit statusChanged(rendersLocally() ? "This computer" : "Connected device");
+        emit statusChanged(rendererName());
     });
     connect(hostServer, &ConnectHost::availabilityChanged, this, [this] {
         emit serverChanged();
@@ -187,14 +188,12 @@ ConnectClient::~ConnectClient() {
     hostServer->disconnect(this);
     hostServer->setEnabled(false);
 }
-void ConnectClient::attach(QString h, quint16 p, QString id) {
+void ConnectClient::attach(QString h, quint16 p, QString id, bool movePlayback) {
     if (!explicitDisconnect && expected == id && host == h && port == p) {
-        if (connected())
-            send({{"type", "transfer"},
-                  {"sessionId", state["sessionId"]},
-                  {"epoch", state["epoch"]},
-                  {"target", expected}});
-        else {
+        if (connected()) {
+            if (movePlayback)
+                chooseOutput(expected);
+        } else {
             initialSelection = false;
             retry.stop();
             open();
@@ -210,7 +209,7 @@ void ConnectClient::attach(QString h, quint16 p, QString id) {
     port = p;
     expected = id;
     explicitDisconnect = false;
-    initialSelection = true;
+    initialSelection = movePlayback;
     hostServer->setEnabled(false);
     emit serverChanged();
     attempts = 0;
@@ -231,6 +230,9 @@ void ConnectClient::detach() {
     authorized = false;
     sessionReady = false;
     state = {};
+    outputs = {};
+    lastRendererId.clear();
+    lastRendererName.clear();
     if (socket) {
         socket->disconnect(this);
         socket->abort();
@@ -267,6 +269,7 @@ void ConnectClient::open() {
     authorized = false;
     sessionReady = false;
     rendererSequence = 0;
+    librarySyncEnabled = true;
     publishedLibrary = {};
     libraryExchange.clear();
     socket->setProtocol(QSsl::TlsV1_2OrLater);
@@ -347,7 +350,7 @@ void ConnectClient::send(QJsonObject m) {
     socket->write(bytes + '\n');
 }
 void ConnectClient::publishLibrary(bool retryPending) {
-    if (!authorized || !sessionReady)
+    if (!authorized || !sessionReady || !librarySyncEnabled)
         return;
     const auto snapshot = library->snapshot();
     if (snapshot == publishedLibrary && (!retryPending || libraryExchange.isEmpty()))
@@ -414,6 +417,7 @@ void ConnectClient::receive(QJsonObject m) {
         if (!normalizeSession(initial))
             initial = {{"queue", QJsonArray{}}, {"order", QJsonArray{}}, {"index", -1}};
         send({{"type", "connect"},
+              {"deviceType", "desktop"},
               {"startPlayback", initialSelection && !initial["queue"].toArray().isEmpty()},
               {"mediaVersion", 1},
               {"assetVersion", 1},
@@ -430,10 +434,35 @@ void ConnectClient::receive(QJsonObject m) {
         auto s = m["state"].toObject();
         if (s["sessionId"].toString().isEmpty())
             return;
+        const bool syncEnabled = m["librarySync"].toBool(true);
+        if (!syncEnabled && librarySyncEnabled) {
+            publishedLibrary = {};
+            libraryExchange.clear();
+        }
+        librarySyncEnabled = syncEnabled;
+        QJsonArray devices;
+        QSet<QString> seen{localId, expected};
+        for (auto v : m["devices"].toArray()) {
+            const auto device = v.toObject();
+            const auto id = device["id"].toString();
+            const auto label = device["name"].toString().left(100);
+            if (id.size() == 64 && !label.isEmpty() && !seen.contains(id)) {
+                seen.insert(id);
+                devices.append(QJsonObject{{"id", id}, {"name", label}});
+                if (devices.size() == 32)
+                    break;
+            }
+        }
+        const bool outputsChanged = outputs != devices;
         if (state["sessionId"] == s["sessionId"] && !state.isEmpty() && sessionReady &&
             (s["revision"].toDouble() <= state["revision"].toDouble() ||
-             s["epoch"].toDouble() < state["epoch"].toDouble()))
+             s["epoch"].toDouble() < state["epoch"].toDouble())) {
+            if (outputsChanged && s["revision"] == state["revision"] && s["epoch"] == state["epoch"]) {
+                outputs = devices;
+                emit statusChanged(rendererName());
+            }
             return;
+        }
         if (s.contains("queue") && s["queue"].toArray().size() > 20000) {
             fail("Queue exceeds limit.");
             return;
@@ -454,9 +483,17 @@ void ConnectClient::receive(QJsonObject m) {
             (s["sessionId"] != state["sessionId"] || s["epoch"].toDouble() > state["epoch"].toDouble()))
             preparation.clear();
         state = s;
+        outputs = devices;
         sessionReady = true;
+        const auto renderer = s["rendererId"].toString();
+        if (lastRendererId != renderer)
+            lastRendererName.clear();
+        lastRendererId = renderer;
+        const auto label = rendererName();
+        if (label != "Connected device")
+            lastRendererName = label;
         emit stateChanged(state);
-        emit statusChanged(name);
+        emit statusChanged(label);
         publishLibrary();
     } else if (type == "ping")
         send({{"type", "pong"}});
@@ -555,15 +592,23 @@ void ConnectClient::chooseThisComputer() {
         emit serverChanged();
         return;
     }
-    if (rendersLocally())
+    chooseOutput(localId);
+}
+void ConnectClient::chooseOutput(const QString &id) {
+    if (!connected() || id == state["rendererId"].toString())
+        return;
+    const auto peers = peerInfo();
+    if (id != localId && std::none_of(peers.begin(), peers.end(), [&id](const QJsonValue &peer) {
+            return peer.toObject()["id"].toString() == id;
+        }))
         return;
     if (hosting())
-        hostServer->transfer(localId);
+        hostServer->transfer(id);
     else
         send({{"type", "transfer"},
               {"sessionId", state["sessionId"]},
               {"epoch", state["epoch"]},
-              {"target", localId}});
+              {"target", id}});
 }
 void ConnectClient::rememberLocalPlayback(QJsonObject snapshot) {
     lastLocalState = snapshot;
@@ -610,9 +655,25 @@ void ConnectClient::released(QString transaction, QJsonObject snapshot) {
 QJsonArray ConnectClient::peerInfo() const {
     if (hosting())
         return hostServer->peerInfo();
-    if (connected())
-        return {QJsonObject{{"id", expected}, {"name", name}, {"renderer", state["rendererId"] == expected}}};
+    if (connected()) {
+        QJsonArray result{QJsonObject{{"id", expected}, {"name", name}, {"renderer", state["rendererId"] == expected}}};
+        for (auto v : outputs) {
+            auto device = v.toObject();
+            device["renderer"] = state["rendererId"] == device["id"];
+            result.append(device);
+        }
+        return result;
+    }
     return {};
+}
+QString ConnectClient::rendererName() const {
+    const auto renderer = state["rendererId"].toString();
+    if (renderer == localId || !hasTarget())
+        return "This computer";
+    for (auto v : peerInfo())
+        if (v.toObject()["renderer"].toBool())
+            return v.toObject()["name"].toString();
+    return renderer == lastRendererId && !lastRendererName.isEmpty() ? lastRendererName : "Connected device";
 }
 QStringList ConnectClient::mediaProviders(bool assets) const {
     if (hosting())

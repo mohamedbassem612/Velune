@@ -14,6 +14,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.nikhil.yt.R
 import com.nikhil.yt.handover.HandoverController
+import com.nikhil.yt.handover.HandoverDevice
 
 /** Choose the audio output directly; connection mechanics stay out of the picker. */
 @Composable
@@ -25,27 +26,41 @@ fun ConnectPanel(controller: HandoverController, tv: Boolean = false, currentSon
     val peers by controller.connectedDevices.collectAsState()
     val error by controller.error.collectAsState()
     val pending by controller.pendingDeviceId.collectAsState()
+    val selected by controller.selected.collectAsState()
+    val transfer by controller.transferStatus.collectAsState()
 
     LaunchedEffect(controller) { if (!tv) controller.startDiscovery() }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(stringResource(R.string.connect_devices), style = MaterialTheme.typography.headlineSmall)
         if (tv) {
             Text(stringResource(R.string.connect_lan_ready))
-            peers.forEach { Text(stringResource(R.string.connect_peer, it.name)) }
+            val outputs = listOf(HandoverDevice(controller.localName, "", 0, controller.localId)) +
+                peers.map { HandoverDevice(it.name, "", 0, it.id) } + listOfNotNull(selected)
+            outputs.distinctBy { it.id }.forEach { device ->
+                val active = (state?.rendererId ?: controller.localId) == device.id
+                val offline = device.id != controller.localId && peers.none { it.id == device.id }
+                DeviceRow(device.name, R.drawable.ic_handover, active, pending = false,
+                    enabled = !offline && transfer == null, song = state?.song?.title?.takeIf { active },
+                    offline = offline, onClick = { controller.selectOutput(device.id) })
+            }
         } else {
             val phoneActive = state == null || state?.rendererId == controller.localId
             DeviceRow(stringResource(R.string.connect_this_phone), R.drawable.ic_connect_phone,
                 active = phoneActive, pending = pending == controller.localId, enabled = pending == null,
                 song = if (phoneActive) currentSong else null,
                 onClick = { if (!phoneActive) controller.choosePhone() })
-            val outputs = (devices + listOfNotNull(coordinator)).distinctBy { it.id }
+            val outputs = (peers.filter { connected }.map { HandoverDevice(it.name, "", 0, it.id) } +
+                devices + listOfNotNull(coordinator, selected)).distinctBy { it.id }
             outputs.forEach { device ->
-                val active = connected && state?.rendererId == device.id
+                val active = state?.rendererId == device.id
+                val offline = (!connected && (coordinator?.id == device.id || active)) ||
+                    (device.port == 0 && peers.none { connected && it.id == device.id })
                 DeviceRow(device.name, R.drawable.ic_handover,
-                    active = active, pending = pending == device.id, enabled = pending == null,
+                    active = active, pending = pending == device.id,
+                    enabled = pending == null && (!offline || !connected && device.port > 0),
                     song = if (active) state?.song?.title else null,
-                    offline = !connected && coordinator?.id == device.id,
-                    onClick = { if (!active) controller.select(device) })
+                    offline = offline,
+                    onClick = { if (!active || offline) controller.select(device) })
             }
             if (outputs.isEmpty()) Text(stringResource(R.string.connect_searching),
                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)

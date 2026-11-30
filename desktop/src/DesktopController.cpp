@@ -17,6 +17,15 @@ DesktopController::DesktopController(Library *l, MusicService *m, ConnectClient 
     connect(m, &MusicService::authenticationChanged, this, update);
     connect(m, &MusicService::loginPendingChanged, this, update);
     connect(m, &MusicService::playbackChanged, this, [this](QJsonObject state) {
+        if (connectClient->connected() && !connectClient->rendersLocally() && state["playing"].toBool() &&
+            state["playbackState"].toInt(3) == 3) {
+            remotePosition.restart();
+            if (!progressTimer.isActive())
+                progressTimer.start();
+        } else {
+            remotePosition.invalidate();
+            progressTimer.stop();
+        }
         view["playback"] = state;
         auto song = state["song"].toObject();
         song["artwork"] = artwork(song.toVariantMap());
@@ -24,6 +33,13 @@ DesktopController::DesktopController(Library *l, MusicService *m, ConnectClient 
         song["liked"] = library->liked(song["id"].toString());
         view["song"] = song;
         emit changed();
+        emit playbackPositionChanged();
+    });
+    progressTimer.setInterval(150);
+    connect(&progressTimer, &QTimer::timeout, this, [this] {
+        if (!connectClient->connected() || !remotePosition.isValid() || remotePosition.elapsed() >= 2000)
+            progressTimer.stop();
+        emit playbackPositionChanged();
     });
     connect(m, &MusicService::message, this, &DesktopController::notification);
     connect(m->downloads(), &DownloadService::changed, this, update);
@@ -151,15 +167,26 @@ void DesktopController::refresh() {
     view["systemFont"] = QFontDatabase::systemFont(QFontDatabase::GeneralFont).family();
     view["version"] = QCoreApplication::applicationVersion();
     view["history"] = QJsonArray::fromStringList(music->searchSystem()->history());
-    view["controllers"] = connectClient->peerInfo();
+    const auto outputs = connectClient->peerInfo();
+    view["renderer"] = connectClient->rendererName();
     view["connected"] = connectClient->connected();
     view["hasTarget"] = connectClient->hasTarget();
     view["local"] = !connectClient->hasTarget() || connectClient->rendersLocally();
     view["identity"] = connectClient->identity();
     QJsonArray devices;
-    for (auto device : discovery->devices())
+    QSet<QString> connectedIds;
+    for (auto output : outputs) {
+        auto device = output.toObject();
+        connectedIds.insert(device["id"].toString());
+        device["connected"] = true;
+        devices.append(device);
+    }
+    for (auto device : discovery->devices()) {
+        if (connectedIds.contains(device.id))
+            continue;
         devices.append(QJsonObject{
             {"id", device.id}, {"host", device.host}, {"port", device.port}, {"name", device.name}});
+    }
     view["devices"] = devices;
     view["playback"] = music->playback();
     auto song = music->playback()["song"].toObject();
@@ -168,6 +195,17 @@ void DesktopController::refresh() {
     song["liked"] = library->liked(song["id"].toString());
     view["song"] = song;
     emit changed();
+    emit playbackPositionChanged();
+}
+qreal DesktopController::playbackPosition() const {
+    const auto state = view["playback"].toObject();
+    const auto position = state["position"].toDouble();
+    if (remotePosition.isValid() && connectClient->connected() && !connectClient->rendersLocally()) {
+        const auto advance = qBound(qint64(0), remotePosition.elapsed(), qint64(2000)) * state["speed"].toDouble(1);
+        const auto duration = state["duration"].toDouble();
+        return duration > 0 ? qMin(position + advance, duration) : position + advance;
+    }
+    return position;
 }
 void DesktopController::search() {
     if (source == "online")
@@ -331,10 +369,12 @@ void DesktopController::action(QString name, QVariantMap args) {
         auto id = a["id"].toString();
         for (auto device : discovery->devices())
             if (device.id == id) {
-                connectClient->attach(device.host, device.port, device.id);
+                connectClient->attach(device.host, device.port, device.id, false);
                 break;
             }
-    } else if (name == "local")
+    } else if (name == "output")
+        connectClient->chooseOutput(a["id"].toString());
+    else if (name == "local")
         connectClient->chooseThisComputer();
     else if (name == "disconnect")
         connectClient->detach();

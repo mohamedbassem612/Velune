@@ -2,20 +2,24 @@
 #include "services/BackupService.h"
 #include "services/Discovery.h"
 #include "services/MusicService.h"
+#include <QElapsedTimer>
 #include <QVariantMap>
 namespace velune {
 class DesktopController : public QObject {
     Q_OBJECT
     Q_PROPERTY(QVariantMap state READ state NOTIFY changed)
+    Q_PROPERTY(qreal playbackPosition READ playbackPosition NOTIFY playbackPositionChanged)
   public:
     DesktopController(Library *, MusicService *, ConnectClient *, Discovery *, QObject *parent = nullptr);
     QVariantMap state() const {
         return view.toVariantMap();
     }
+    qreal playbackPosition() const;
     Q_INVOKABLE void action(QString name, QVariantMap args = {});
     Q_INVOKABLE QString artwork(QVariantMap track) const;
   signals:
     void changed();
+    void playbackPositionChanged();
     void notification(QString text);
     void downloadFolderRequired();
     void restorePreviewReady();
@@ -27,6 +31,8 @@ class DesktopController : public QObject {
     Discovery *discovery;
     BackupService *backup;
     QJsonObject view;
+    QElapsedTimer remotePosition;
+    QTimer progressTimer;
     QString section = "songs", scope = "all", sort = "added", query, filter = "songs", source = "online";
     bool descending = true;
     QJsonArray display;

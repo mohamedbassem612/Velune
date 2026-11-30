@@ -67,6 +67,9 @@ import kotlinx.coroutines.withContext
 @Composable
 internal fun TvFullPlayer(connection: PlayerConnection, onClose: () -> Unit, onNavigate: (TvPage) -> Unit) {
     val track by connection.mediaMetadata.collectAsState()
+    val handover = connection.service.handoverController
+    val output by handover.selected.collectAsState()
+    val connected by handover.connected.collectAsState()
     val playing by connection.isPlaying.collectAsState()
     val previous by connection.canSkipPrevious.collectAsState()
     val next by connection.canSkipNext.collectAsState()
@@ -240,6 +243,11 @@ internal fun TvFullPlayer(connection: PlayerConnection, onClose: () -> Unit, onN
                 Column(Modifier.weight(1f).padding(bottom = 6.dp)) {
                     Text(track?.title.orEmpty(), fontSize = 26.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(track?.album?.title ?: track?.artists?.joinToString { it.name }.orEmpty(), color = Color.White.copy(alpha = .65f), fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (track != null && (connected || output != null)) {
+                        Text(stringResource(R.string.connect_playback_device, output?.name ?: handover.localName),
+                            color = Color.White.copy(alpha = .65f), fontSize = 13.sp, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis)
+                    }
                 }
                 AnimatedVisibility(controlsVisible, enter = fadeIn(tween(400)), exit = fadeOut(tween(300))) {
                 TvPlayerAction(if (song?.song?.liked == true) R.drawable.favorite else R.drawable.favorite_border,

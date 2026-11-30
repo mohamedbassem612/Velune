@@ -80,7 +80,7 @@ class HandoverPlayer(private val local: ExoPlayer, private val session: Handover
     override fun removeListener(listener: Player.Listener) { listeners.remove(listener); super.removeListener(listener) }
     override fun getCurrentPosition(): Long = if (remote) session.currentPosition() else local.currentPosition
     override fun getContentPosition(): Long = currentPosition
-    override fun getDuration(): Long = if (remote) session.playback.value?.durationMs ?: 0L else local.duration
+    override fun getDuration(): Long = if (remote) session.playback.value?.effectiveDurationMs ?: 0L else local.duration
     override fun getContentDuration(): Long = duration
     override fun getBufferedPosition(): Long = if (remote) currentPosition else local.bufferedPosition
     override fun getPlayWhenReady(): Boolean = if (remote) session.playback.value?.playing == true else local.playWhenReady

@@ -296,6 +296,9 @@ private fun MusicFullPlayer(
     onArtworkPositioned: (LayoutCoordinates) -> Unit, onTitlePositioned: (LayoutCoordinates) -> Unit,
 ) {
     val queueTitle by connection.queueTitle.collectAsState()
+    val handover = connection.service.handoverController
+    val output by handover.selected.collectAsState()
+    val connected by handover.connected.collectAsState()
     BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(
         WindowInsetsSides.Horizontal + WindowInsetsSides.Top)).padding(bottom = bottomPadding)) {
         val wide = maxWidth > maxHeight
@@ -308,7 +311,9 @@ private fun MusicFullPlayer(
                 }
                 Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(stringResource(R.string.music_now_playing), style = MaterialTheme.typography.titleMedium)
-                    val source = queueTitle?.takeIf { it.isNotBlank() } ?: metadata.album?.title
+                    val source = if (connected || output != null)
+                        stringResource(R.string.connect_playback_device, output?.name ?: stringResource(R.string.connect_this_phone))
+                    else queueTitle?.takeIf { it.isNotBlank() } ?: metadata.album?.title
                     source?.let {
                         Text(it, style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,

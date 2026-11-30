@@ -1,6 +1,7 @@
 #pragma once
 #include "core/Library.h"
 #include <QFile>
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QMap>
 #include <QObject>
@@ -17,7 +18,7 @@ class ConnectClient : public QObject {
   public:
     explicit ConnectClient(Library *library, QObject *parent = nullptr);
     ~ConnectClient() override;
-    void attach(QString host, quint16 port, QString fingerprint);
+    void attach(QString host, quint16 port, QString fingerprint, bool movePlayback = true);
     void detach();
     bool connected() const;
     bool hasTarget() const;
@@ -25,6 +26,8 @@ class ConnectClient : public QObject {
     bool rendersLocally() const;
     quint16 listeningPort() const;
     void chooseThisComputer();
+    void chooseOutput(const QString &id);
+    QString rendererName() const;
     void publishRendererState(QJsonObject snapshot);
     void rememberLocalPlayback(QJsonObject snapshot);
     void prepared(QString transferId, bool ok);
@@ -69,11 +72,14 @@ class ConnectClient : public QObject {
     QString localId, expected, name, host;
     quint16 port = 0;
     QJsonObject state, publishedLibrary;
+    QJsonArray outputs;
+    QString lastRendererId, lastRendererName;
     QString libraryExchange;
     QByteArray buffer;
     qint64 outgoing = 0, incoming = 0;
     int peerMediaVersion = 0, peerAssetVersion = 0;
     bool authorized = false, sessionReady = false, explicitDisconnect = true;
+    bool librarySyncEnabled = true;
     QTimer heartbeat, watchdog, retry;
     int attempts = 0;
     QMap<QString, QTimer *> pendingCommands;

@@ -5,6 +5,13 @@
 #include <QRegularExpression>
 namespace velune {
 namespace {
+const QHostAddress mdnsGroup("224.0.0.251");
+constexpr quint16 unicastQueryId = 1;
+bool lanInterface(const QNetworkInterface &iface) {
+    return iface.flags().testFlag(QNetworkInterface::IsUp) &&
+           !iface.flags().testFlag(QNetworkInterface::IsLoopBack) &&
+           iface.flags().testFlag(QNetworkInterface::CanMulticast);
+}
 quint16 number(const QByteArray &p, int o) {
     return o + 2 <= p.size() ? (quint8(p[o]) << 8) | quint8(p[o + 1]) : 0;
 }
@@ -68,43 +75,66 @@ void record(QByteArray &p, QString name, quint16 type, const QByteArray &data, q
 } // namespace
 Discovery::Discovery(QObject *parent) : QObject(parent) {
     udp.bind(QHostAddress::AnyIPv4, 5353, QUdpSocket::ShareAddress | QUdpSocket::ReuseAddressHint);
-    for (const auto &i : QNetworkInterface::allInterfaces())
-        if (i.flags().testFlag(QNetworkInterface::IsUp) &&
-            i.flags().testFlag(QNetworkInterface::CanMulticast))
-            udp.joinMulticastGroup(QHostAddress("224.0.0.251"), i);
-    connect(&udp, &QUdpSocket::readyRead, this, [this] {
-        while (udp.hasPendingDatagrams()) {
-            QByteArray p(int(udp.pendingDatagramSize()), 0);
-            QHostAddress source;
-            udp.readDatagram(p.data(), p.size(), &source);
-            if (ConnectClient::localAddress(source))
+    udp.setSocketOption(QAbstractSocket::MulticastTtlOption, 255);
+    unicast.bind(QHostAddress::AnyIPv4, quint16(0));
+    unicast.setSocketOption(QAbstractSocket::MulticastTtlOption, 255);
+    for (auto *socket : {&udp, &unicast}) {
+        connect(socket, &QUdpSocket::readyRead, this, [this, socket] {
+            while (socket->hasPendingDatagrams()) {
+                QByteArray p(int(socket->pendingDatagramSize()), 0);
+                QHostAddress source;
+                quint16 port = 0;
+                if (socket->readDatagram(p.data(), p.size(), &source, &port) < 0 ||
+                    !ConnectClient::localAddress(source))
+                    continue;
+                if (socket == &unicast &&
+                    (port != 5353 || number(p, 0) != unicastQueryId || !(number(p, 2) & 0x8000)))
+                    continue;
                 ingest(p);
-        }
-    });
+            }
+        });
+    }
     timer.setInterval(5000);
     connect(&timer, &QTimer::timeout, this, &Discovery::refresh);
     timer.start();
     QTimer::singleShot(0, this, &Discovery::refresh);
 }
 void Discovery::query(const QString &name, quint16 type) {
+    const auto encoded = encodedName(name);
+    if (name.isEmpty() || encoded.isEmpty())
+        return;
     QByteArray p(12, 0);
     p[5] = 1;
-    for (const auto &part : name.split('.')) {
-        auto b = part.toUtf8();
-        if (b.size() > 63)
-            return;
-        p.append(char(b.size()));
-        p += b;
-    }
-    p.append('\0');
+    p += encoded;
     add16(p, type);
     add16(p, 1);
-    udp.writeDatagram(p, QHostAddress("224.0.0.251"), 5353);
+    // An ephemeral source port also lets responders return a legacy unicast reply directly.
+    auto direct = p;
+    direct[1] = char(unicastQueryId);
+    for (const auto &iface : QNetworkInterface::allInterfaces()) {
+        if (!lanInterface(iface))
+            continue;
+        if (multicastInterfaces.contains(iface.index())) {
+            udp.setMulticastInterface(iface);
+            udp.writeDatagram(p, mdnsGroup, 5353);
+        }
+        unicast.setMulticastInterface(iface);
+        unicast.writeDatagram(direct, mdnsGroup, 5353);
+    }
 }
 Discovery::~Discovery() {
     announce(0);
 }
 void Discovery::refresh() {
+    QSet<int> active;
+    for (const auto &iface : QNetworkInterface::allInterfaces()) {
+        if (lanInterface(iface) &&
+            (multicastInterfaces.contains(iface.index()) || udp.joinMulticastGroup(mdnsGroup, iface)))
+            active.insert(iface.index());
+    }
+    for (int index : multicastInterfaces - active)
+        udp.leaveMulticastGroup(mdnsGroup, QNetworkInterface::interfaceFromIndex(index));
+    multicastInterfaces = active;
     announce();
     query("_velune-player._tcp.local", 12);
     auto now = QDateTime::currentMSecsSinceEpoch();
@@ -119,7 +149,7 @@ void Discovery::refresh() {
 QList<Device> Discovery::devices() const {
     QList<Device> result;
     for (const auto &r : records) {
-        QString h = r.host.isEmpty() ? addresses.value(r.target) : r.host;
+        const auto h = addresses.value(r.target);
         if (r.protocol == 4 && r.id.size() == 64 && r.id != localId && r.port > 0 &&
             ConnectClient::localAddress(QHostAddress(h)))
             result.append({r.name, h, r.id, r.port});
@@ -135,7 +165,7 @@ void Discovery::ingest(const QByteArray &p) {
         return;
     for (int i = 0; i < questions; ++i) {
         auto question = dnsName(p, offset);
-        if (localPort &&
+        if (!(number(p, 2) & 0x8000) && localPort &&
             (question == "_velune-player._tcp.local" || question == "velune-" + localId.left(16) + ".local" ||
              question == localInstance.toLower()))
             announce();
@@ -148,6 +178,7 @@ void Discovery::ingest(const QByteArray &p) {
         if (name.isEmpty() || offset + 10 > p.size())
             return;
         auto type = number(p, offset), len = number(p, offset + 8);
+        const bool goodbye = number(p, offset + 4) == 0 && number(p, offset + 6) == 0;
         offset += 10;
         int end = offset + len;
         if (end > p.size())
@@ -156,8 +187,11 @@ void Discovery::ingest(const QByteArray &p) {
         const auto ownInstance = localInstance.toLower();
         if (type == 12 && name == "_velune-player._tcp.local") {
             auto instance = dnsName(p, at, false);
-            if (!instance.isEmpty() && instance.toLower() != ownInstance) {
-                auto &r = records[instance.toLower()];
+            const auto key = instance.toLower();
+            if (goodbye)
+                records.remove(key);
+            else if (!key.isEmpty() && key != ownInstance) {
+                auto &r = records[key];
                 if (r.name.isEmpty())
                     r.name = instance.section("._velune-player", 0, 0);
                 r.seen = QDateTime::currentMSecsSinceEpoch();
@@ -168,6 +202,11 @@ void Discovery::ingest(const QByteArray &p) {
             }
         } else if ((type == 33 || type == 16) && name != ownInstance &&
                    name.endsWith("._velune-player._tcp.local")) {
+            if (goodbye) {
+                records.remove(name);
+                offset = end;
+                continue;
+            }
             auto &r = records[name];
             r.seen = QDateTime::currentMSecsSinceEpoch();
             if (type == 33 && len >= 6) {
@@ -195,12 +234,17 @@ void Discovery::ingest(const QByteArray &p) {
                     if (k == "name")
                         r.name = QString::fromUtf8(v);
                 }
-        } else if (type == 1 && len == 4)
-            addresses[name] = QString("%1.%2.%3.%4")
+        } else if (type == 1 && len == 4) {
+            const auto address = QString("%1.%2.%3.%4")
                                   .arg(quint8(p[offset]))
                                   .arg(quint8(p[offset + 1]))
                                   .arg(quint8(p[offset + 2]))
                                   .arg(quint8(p[offset + 3]));
+            if (!goodbye)
+                addresses[name] = address;
+            else if (addresses.value(name) == address)
+                addresses.remove(name);
+        }
         offset = end;
     }
     emit changed();
@@ -225,9 +269,7 @@ void Discovery::announce(quint32 ttl) {
     const auto instance = localInstance;
     const auto service = QString("_velune-player._tcp.local");
     for (const auto &iface : QNetworkInterface::allInterfaces()) {
-        if (!iface.flags().testFlag(QNetworkInterface::IsUp) ||
-            iface.flags().testFlag(QNetworkInterface::IsLoopBack) ||
-            !iface.flags().testFlag(QNetworkInterface::CanMulticast))
+        if (!lanInterface(iface))
             continue;
         for (const auto &entry : iface.addressEntries()) {
             const auto address = entry.ip();
@@ -252,7 +294,7 @@ void Discovery::announce(quint32 ttl) {
             add32(ip, address.toIPv4Address());
             record(packet, target, 1, ip, ttl);
             udp.setMulticastInterface(iface);
-            udp.writeDatagram(packet, QHostAddress("224.0.0.251"), 5353);
+            udp.writeDatagram(packet, mdnsGroup, 5353);
         }
     }
 }

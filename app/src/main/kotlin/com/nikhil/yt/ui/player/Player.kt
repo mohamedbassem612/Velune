@@ -626,6 +626,8 @@ fun LegacyBottomSheetPlayer(
                         MetroPlayerContent(
                             mediaMetadata = metadata,
                             sliderPosition = sliderPosition,
+                            onSliderValueChange = onSliderValueChange,
+                            onSliderValueChangeFinished = onSliderValueChangeFinished,
                             positionMs = position,
                             durationMs = duration,
                             textColor = TextBackgroundColor,
@@ -701,6 +703,8 @@ fun LegacyBottomSheetPlayer(
                         MetroPlayerContent(
                             mediaMetadata = metadata,
                             sliderPosition = sliderPosition,
+                            onSliderValueChange = onSliderValueChange,
+                            onSliderValueChangeFinished = onSliderValueChangeFinished,
                             positionMs = position,
                             durationMs = duration,
                             textColor = TextBackgroundColor,
@@ -821,6 +825,8 @@ fun LegacyBottomSheetPlayer(
 private fun MetroPlayerContent(
     mediaMetadata: MediaMetadata,
     sliderPosition: Long?,
+    onSliderValueChange: (Long) -> Unit,
+    onSliderValueChangeFinished: () -> Unit,
     positionMs: Long,
     durationMs: Long,
     textColor: Color,
@@ -885,8 +891,8 @@ private fun MetroPlayerContent(
                     sliderStyle = SliderStyle.Wavy,
                     value = (displayPositionMs.toFloat() / duration).coerceIn(0f, 1f),
                     valueRange = 0f..1f,
-                    onValueChange = { playerConnection.seekTo((duration * it).toLong()) },
-                    onValueChangeFinished = {},
+                    onValueChange = { if (durationMs > 0) onSliderValueChange((duration * it).toLong()) },
+                    onValueChangeFinished = onSliderValueChangeFinished,
                     activeColor = textColor,
                     isPlaying = isPlaying,
                     modifier = Modifier.fillMaxWidth()

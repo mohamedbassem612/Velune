@@ -25,6 +25,7 @@ ApplicationWindow {
     font.pixelSize: 14
     property var st: backend.state
     property var pb: st.playback || ({})
+    readonly property real playbackPosition: backend.playbackPosition ?? (pb.position || 0)
     property var song: st.song || ({})
     property string page: "Home"
     property string section: "songs"
@@ -228,7 +229,7 @@ ApplicationWindow {
                     color: "#cfcfcf"
                 }
                 Text {
-                    text: root.st.connection || "This computer"
+                    text: root.st.connected ? root.st.renderer : (root.st.connection || "This computer")
                     color: "#989898"
                     font.pixelSize: 12
                     Layout.fillWidth: true
@@ -1021,14 +1022,16 @@ ApplicationWindow {
                                 font.pixelSize: 16
                             }
                             Text {
-                                text: modelData.host
+                                text: modelData.renderer ? "Selected for playback" :
+                                      modelData.connected ? "In this session" : modelData.host
                                 color: "#777777"
                                 font.pixelSize: 12
                             }
                         }
                         ActionButton {
-                            text: "Listen here"
-                            onClicked: backend.action("connect", {
+                            text: modelData.renderer ? "Selected" : modelData.connected ? "Listen here" : "Join session"
+                            selected: modelData.renderer || false
+                            onClicked: backend.action(modelData.connected ? "output" : "connect", {
                                     "id": modelData.id
                                 })
                         }
@@ -1039,24 +1042,6 @@ ApplicationWindow {
                     anchors.centerIn: parent
                     text: "Open Velune on another device to see it here."
                     color: "#777777"
-                }
-            }
-            Flow {
-                Layout.fillWidth: true
-                spacing: 8
-                visible: (root.st.controllers || []).length > 0
-                Repeater {
-                    model: root.st.controllers || []
-                    delegate: Label {
-                        required property var modelData
-                        text: modelData.name + (modelData.renderer ? " · Playing" : " · Connected")
-                        padding: 10
-                        color: "#aaaaaa"
-                        background: Rectangle {
-                            color: "#181818"
-                            radius: 8
-                        }
-                    }
                 }
             }
             ActionButton {
@@ -1296,7 +1281,7 @@ ApplicationWindow {
                     spacing: 10
                     Layout.fillWidth: true
                     Text {
-                        text: root.time(root.pb.position)
+                        text: root.time(seek.pressed ? seek.value : root.playbackPosition)
                         color: "#777777"
                         font.pixelSize: 10
                     }
@@ -1305,10 +1290,30 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         from: 0
                         to: Math.max(1, root.pb.duration || 0)
-                        value: root.pb.position || 0
-                        onMoved: backend.action("seek", {
-                                "position": value
-                            })
+                        enabled: (root.pb.duration || 0) > 0 && (!root.st.hasTarget || root.st.connected)
+                        property bool dragged: false
+                        property string trackAtPress: ""
+                        property real requestedPosition: 0
+                        Binding on value {
+                            when: !seek.pressed
+                            value: root.playbackPosition
+                            restoreMode: Binding.RestoreNone
+                        }
+                        onPressedChanged: {
+                            if (pressed) {
+                                dragged = false
+                                trackAtPress = root.song.id || ""
+                            } else if (dragged && trackAtPress === root.song.id) {
+                                backend.action("seek", {"position": requestedPosition})
+                            }
+                        }
+                        onMoved: {
+                            if (pressed) {
+                                dragged = true
+                                requestedPosition = value
+                            } else
+                                backend.action("seek", {"position": value})
+                        }
                         implicitHeight: 22
                         background: Rectangle {
                             x: seek.leftPadding
@@ -1360,7 +1365,7 @@ ApplicationWindow {
                 }
                 ActionButton {
                     text: "▣"
-                    hint: "Available devices"
+                    hint: root.st.connected ? root.st.renderer : "Available devices"
                     onClicked: root.navigate("Available devices")
                 }
                 ActionButton {

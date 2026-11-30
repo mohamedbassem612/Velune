@@ -326,9 +326,12 @@ void MusicService::executeConnectCommand(QJsonObject c) {
             reload = true;
         }
     } else if (name == "seek") {
-        const auto position = qMax(0.0, c["position"].toDouble());
         const int target = c["index"].toInt(index);
         if (target >= 0 && target < items.size()) {
+            const auto duration = target == index ? s["duration"].toDouble()
+                                                  : items[target].toObject()["duration"].toInt() * 1000.0;
+            const auto requested = qMax(0.0, c["position"].toDouble());
+            const auto position = duration > 0 ? qMin(requested, duration) : requested;
             if (target != index) {
                 s["index"] = target;
                 s["position"] = position;
@@ -465,6 +468,11 @@ void MusicService::executeConnectCommand(QJsonObject c) {
         }
     }
     if (reload) {
+        const auto replacement = s["queue"].toArray();
+        const auto target = s["index"].toInt(-1);
+        if (target < 0 || target >= replacement.size() || replacement[target] != s["song"])
+            s["duration"] = 0;
+        s["playbackState"] = target < 0 ? 1 : 2;
         if (!normalizeSession(s)) {
             emit message("The device sent an invalid queue.");
             return;

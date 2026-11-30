@@ -25,6 +25,8 @@ data class HandoverPlayback(
     val sleepTimer: SleepTimerState = SleepTimerState(),
 ) {
     val song: MediaMetadata? get() = queue.getOrNull(index)
+    val effectiveDurationMs: Long get() = durationMs.takeIf { it > 0 }
+        ?: (song?.duration ?: 0).coerceAtLeast(0) * 1000L
 }
 
 /** Epochs reject late state from a device which has already handed playback over. */

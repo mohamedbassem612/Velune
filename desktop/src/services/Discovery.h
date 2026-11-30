@@ -1,6 +1,7 @@
 #pragma once
 #include <QMap>
 #include <QObject>
+#include <QSet>
 #include <QTimer>
 #include <QUdpSocket>
 namespace velune {
@@ -21,10 +22,11 @@ class Discovery : public QObject {
     void changed();
 
   private:
-    QUdpSocket udp;
+    QUdpSocket udp, unicast;
     QTimer timer;
+    QSet<int> multicastInterfaces;
     struct Record {
-        QString target, name, id, host;
+        QString target, name, id;
         quint16 port = 0;
         int protocol = 0;
         qint64 seen = 0;

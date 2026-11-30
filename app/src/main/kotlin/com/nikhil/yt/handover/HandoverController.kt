@@ -55,6 +55,7 @@ class HandoverController(private val service: MusicService) : Player.Listener {
         ?.takeIf { it.isNotBlank() } ?: android.os.Build.MODEL
     private val transport = ConnectTransport(identity, trust, deviceName, localNetworkAccess = true)
     val localId = identity.id
+    val localName get() = deviceName
     private val isTv = service.packageName.startsWith("com.nikhil.yt.tv")
     private val preferences = service.getSharedPreferences("connect_v3", Context.MODE_PRIVATE)
     private val sessionFile = AtomicFile(File(service.noBackupFilesDir, "connect-session-v3.json"))
@@ -106,7 +107,7 @@ class HandoverController(private val service: MusicService) : Player.Listener {
     private var preparedBackup: HandoverPlayback? = null
     private var preparedTimerExecutedLocally = true
     private var preparedJob: Job? = null
-    private val responses = mutableMapOf<String, CompletableDeferred<JSONObject>>()
+    private val responses = mutableMapOf<String, Pair<Peer, CompletableDeferred<JSONObject>>>()
     private val pendingCommands = mutableMapOf<String, CompletableDeferred<JSONObject>>()
     private val commandWindow = ConnectCommandWindow()
 
@@ -241,7 +242,7 @@ class HandoverController(private val service: MusicService) : Player.Listener {
         val state = playback.value ?: return 0
         val elapsed = if (connected.value && state.playing && state.playbackState == Player.STATE_READY)
             ((SystemClock.elapsedRealtime() - receivedAt).coerceIn(0, 2000) * state.speed).toLong() else 0L
-        return (state.positionMs + elapsed).coerceAtMost(state.durationMs.takeIf { it > 0 } ?: Long.MAX_VALUE)
+        return (state.positionMs + elapsed).coerceAtMost(state.effectiveDurationMs.takeIf { it > 0 } ?: Long.MAX_VALUE)
     }
     private fun capture(): HandoverPlayback {
         val player = service.player
@@ -279,10 +280,17 @@ class HandoverController(private val service: MusicService) : Player.Listener {
     private fun acceptState(state: HandoverPlayback) {
         val previous = playback.value
         val remote = state.rendererId != localId
-        selected.value = if (!remote) null else if (isTv)
-            HandoverDevice(trust.devices.value.firstOrNull { it.id == state.rendererId }?.name ?: "Phone", "", 0, state.rendererId) else target
+        selected.value = if (!remote) null else if (state.rendererId == target?.id) target else
+            HandoverDevice(
+                connectedDevices.value.firstOrNull { it.id == state.rendererId }?.name
+                    ?: trust.devices.value.firstOrNull { it.id == state.rendererId }?.name
+                    ?: state.rendererId.takeIf { it == previous?.rendererId }?.let { selected.value?.name }
+                    ?: service.getString(com.nikhil.yt.R.string.connect_current_device),
+                "", 0, state.rendererId,
+            )
         playback.value = state; receivedAt = SystemClock.elapsedRealtime()
-        val takeover = !remote && (previous == null || previous.rendererId != localId || previous.epoch != state.epoch)
+        val takeover = !remote && (previous == null || previous.rendererId != localId ||
+            previous.sessionId != state.sessionId || previous.epoch != state.epoch)
         if ((remote || takeover) && preparedId == null) {
             service.sleepTimer.suspendExecution()
             applyingState = true
@@ -297,9 +305,12 @@ class HandoverController(private val service: MusicService) : Player.Listener {
     }
     private fun broadcast() {
         val state = authority?.state ?: return
+        val outputs = JSONArray(connectedDevices.value.map { JSONObject().put("id", it.id).put("name", it.name) })
         peers.values.forEach { peer ->
             val full = peer.sentQueueRevision != state.queueRevision || peer.sentSessionId != state.sessionId
-            peer.send(JSONObject().put("type", "state").put("hostId", localId).put("state", state.toSessionJson(full)))
+            peer.send(JSONObject().put("type", "state").put("hostId", localId)
+                .put("devices", outputs).put("librarySync", libraryPeerId == peer.id)
+                .put("state", state.toSessionJson(full)))
             peer.sentQueueRevision = state.queueRevision; peer.sentSessionId = state.sessionId
         }
     }
@@ -393,18 +404,25 @@ class HandoverController(private val service: MusicService) : Player.Listener {
     /** A user selection transfers playback; background reconnect only attaches to current state. */
     fun select(device: HandoverDevice) {
         if (!available()) return
-        if (connected.value && target?.id == device.id) { transferToTv(); return }
+        if (connected.value && (target?.id == device.id || connectedDevices.value.any { it.id == device.id })) {
+            selectOutput(device.id)
+            return
+        }
+        if (device.port == 0) return
         disconnect(); error.value = null; pendingDeviceId.value = device.id; reconnectEnabled = true
         preferences.edit().putBoolean("reconnect", true).putString("tvId", device.id).apply()
         connect(device, pair = false, startPlayback = true)
     }
-    fun transferToTv() {
+    fun selectOutput(id: String) {
         if (!available()) return
         val state = playback.value ?: return
-        if (state.rendererId == hostId) return
-        error.value = null; pendingDeviceId.value = hostId
-        clientPeer?.send(JSONObject().put("type", "transfer").put("target", hostId)
-            .put("sessionId", state.sessionId).put("epoch", state.epoch))
+        if (state.rendererId == id) return
+        if (isTv) {
+            transfer(id)
+        } else if (connected.value && (id == localId || id == hostId || connectedDevices.value.any { it.id == id })) {
+            error.value = null; pendingDeviceId.value = id
+            clientPeer?.send(sessionEnvelope("transfer").put("target", id))
+        }
     }
     fun choosePhone() {
         if (!available()) return
@@ -423,9 +441,7 @@ class HandoverController(private val service: MusicService) : Player.Listener {
             finally { applyingState = false }
             return
         }
-        error.value = null; pendingDeviceId.value = localId
-        clientPeer?.send(JSONObject().put("type", "transfer").put("target", localId)
-            .put("sessionId", state.sessionId).put("epoch", state.epoch))
+        selectOutput(localId)
     }
     fun disconnect() {
         pendingDeviceId.value = null; transferStatus.value = null
@@ -435,6 +451,7 @@ class HandoverController(private val service: MusicService) : Player.Listener {
         clientPeer?.close(); clientPeer = null
         clientJob?.cancel(); clientJob = null
         connected.value = false
+        if (!isTv) connectedDevices.value = emptyList()
         preparedJob?.cancel(); preparedJob = null
         if (preparedId != null) abortPreparation(preparedId!!)
         // Never resume a remote mirror merely because a connection disappears.
@@ -534,6 +551,15 @@ class HandoverController(private val service: MusicService) : Player.Listener {
                 val state = message.getJSONObject("state").sessionState(playback.value)
                 val old = playback.value
                 require(message.getString("hostId") == peer.id)
+                val outputs = message.optJSONArray("devices")
+                connectedDevices.value = if (outputs == null) emptyList() else
+                    (0 until minOf(outputs.length(), 32)).mapNotNull { index ->
+                        val output = outputs.optJSONObject(index) ?: return@mapNotNull null
+                        val id = output.optString("id")
+                        val name = output.optString("name").take(100)
+                        if (id == localId || id == peer.id || id.length != 64 || name.isBlank()) null
+                        else ConnectTrustedDevice(id, name)
+                    }.distinctBy { it.id }
                 if (old == null || old.sessionId != state.sessionId || state.revision > old.revision || !connected.value) {
                     hostId = peer.id; coordinator.value = target; connected.value = true; error.value = null
                     offlineCheckpoint = null
@@ -677,7 +703,12 @@ class HandoverController(private val service: MusicService) : Player.Listener {
             "previous" -> { player.seekToPrevious(); player.prepare(); player.play() }
             "seek" -> {
                 val index = command.optInt("index", player.currentMediaItemIndex)
-                if (index in 0 until player.mediaItemCount) player.seekTo(index, command.optLong("position").coerceAtLeast(0))
+                if (index in 0 until player.mediaItemCount) {
+                    val duration = if (index == player.currentMediaItemIndex && player.duration > 0) player.duration
+                        else (player.getMediaItemAt(index).metadata?.duration ?: 0) * 1000L
+                    val position = command.optLong("position").coerceIn(0, duration.takeIf { it > 0 } ?: Long.MAX_VALUE)
+                    player.seekTo(index, position)
+                }
             }
             "replace" -> {
                 val items = tracks().mapNotNull { it.metadata }
@@ -775,6 +806,12 @@ class HandoverController(private val service: MusicService) : Player.Listener {
         val owner = authority ?: return
         if (transferJob?.isActive == true || targetId == owner.state.rendererId ||
             (targetId != localId && targetId !in peers)) return
+        if (owner.state.queue.isEmpty() ||
+            (targetId == localId && owner.state.rendererId != localId && owner.state.rendererId !in peers)) {
+            acceptState(owner.claimOfflinePlayback(targetId))
+            persistAuthority(true); broadcast()
+            return
+        }
         transferJob = scope.launch {
             val id = UUID.randomUUID().toString()
             val sourceId = owner.state.rendererId
@@ -789,8 +826,10 @@ class HandoverController(private val service: MusicService) : Player.Listener {
             try {
                 if (targetId == localId) { preparedId = id; preparedBackup = capture(); buffer(before) }
                 else {
-                    val ready = CompletableDeferred<JSONObject>(); responses["ready:$id"] = ready
-                    destination!!.send(sessionEnvelope("prepare").put("transferId", id).put("state", before.toSessionJson()))
+                    val ready = CompletableDeferred<JSONObject>()
+                    checkNotNull(destination)
+                    responses["ready:$id"] = destination to ready
+                    destination.send(sessionEnvelope("prepare").put("transferId", id).put("state", before.toSessionJson()))
                     check(withTimeout(25_000) { ready.await() }.optString("type") == "ready") { "Destination could not prepare media" }
                 }
                 transaction.ready()
@@ -803,8 +842,9 @@ class HandoverController(private val service: MusicService) : Player.Listener {
                     released = true
                     snapshot
                 } else {
-                    val release = CompletableDeferred<JSONObject>(); responses["released:$id"] = release
+                    val release = CompletableDeferred<JSONObject>()
                     val source = peers[sourceId] ?: error("Source is offline")
+                    responses["released:$id"] = source to release
                     source.send(sessionEnvelope("release").put("transferId", id))
                     // Treat an ambiguous release conservatively; no auto-resume on timeout.
                     released = true
@@ -854,14 +894,16 @@ class HandoverController(private val service: MusicService) : Player.Listener {
                 service.awaitStartupRestore()
                 restoreAuthority()
                 peers.put(channel.id, connection)?.close()
-                if (isTv) {
+                val currentLibraryPeer = libraryPeerId
+                if (isTv && (first.optString("deviceType") != "desktop" || currentLibraryPeer !in peers)) {
                     libraryPeerId = channel.id
                     firstLibrarySync.value = if (!service.localLibrarySync.ownsConnectLibrary(channel.id))
                         mapOf(channel.id to channel.name) else emptyMap()
                 }
                 val requestedPlayback = first.optBoolean("startPlayback")
                 val phoneState = first.getJSONObject("state").sessionState()
-                if (requestedPlayback && phoneState.queue.isNotEmpty() && transferJob?.isActive != true) {
+                val canSeedQueue = peers.size == 1 || authority?.state?.queue.isNullOrEmpty()
+                if (requestedPlayback && canSeedQueue && phoneState.queue.isNotEmpty() && transferJob?.isActive != true) {
                     authority = HandoverSessionAuthority(phoneState.copy(sessionId = UUID.randomUUID().toString(),
                         rendererId = channel.id, epoch = 1, revision = 1, queueRevision = 1))
                     persistAuthority(true)
@@ -874,7 +916,7 @@ class HandoverController(private val service: MusicService) : Player.Listener {
                         rendererId = if (tv.queue.isNotEmpty()) localId else channel.id, epoch = 1, revision = 1, queueRevision = 1))
                     persistAuthority(true)
                 }
-                // Attaching a trusted phone never replaces an existing authority or queue.
+                // A passive join follows the existing authority.
                 connected.value = true
                 connectedDevices.value = peers.values.map { ConnectTrustedDevice(it.id, it.channel.name) }
                 acceptState(authority!!.state); broadcast()
@@ -911,11 +953,13 @@ class HandoverController(private val service: MusicService) : Player.Listener {
                         }
                         "transfer" -> if (validSession(message)) {
                             val targetId = message.getString("target")
-                            if (targetId == localId || targetId == channel.id) transfer(targetId)
+                            if (targetId == localId || targetId in peers) transfer(targetId)
                         }
                         "ready", "failed", "released" -> {
                             val id = message.getString("transferId")
-                            if (validSession(message)) responses["${if (message.optString("type") == "failed") "ready" else message.optString("type")}:$id"]?.complete(message)
+                            val type = message.optString("type")
+                            val response = responses["${if (type == "failed") "ready" else type}:$id"]
+                            if (response?.first === connection && validSession(message)) response.second.complete(message)
                         }
                         "library" -> connection.work.launch { runCatching { connection.library.receive(message) { connection.send(it) } }
                             .onFailure { service.localLibrarySync.status.value = com.nikhil.yt.localsync.LibrarySyncStatus.Retrying } }
@@ -940,7 +984,7 @@ class HandoverController(private val service: MusicService) : Player.Listener {
                     val owner = authority
                     if (owner?.deviceDisconnected(p.id) == true) {
                         acceptState(owner.state); broadcast(); persistAuthority(true)
-                    }
+                    } else broadcast()
                 }
             }
         }

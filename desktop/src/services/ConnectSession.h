@@ -53,6 +53,8 @@ inline bool normalizeSession(QJsonObject &s, const QJsonObject &base = {}) {
             return false;
         s[key] = n;
     }
+    if (s["duration"].toDouble() == 0 && index >= 0)
+        s["duration"] = qMax(0, queue[index].toObject()["duration"].toInt()) * 1000.0;
     s["repeat"] = qBound(0, s["repeat"].toInt(), 2);
     s["shuffle"] = s["shuffle"].toBool();
     s["speed"] = qBound(0.25, s["speed"].toDouble(1), 4.0);
