@@ -25,20 +25,14 @@ import com.nikhil.yt.innertube.utils.parseCookieString
 import com.nikhil.yt.constants.HideExplicitKey
 import com.nikhil.yt.constants.HideVideoKey
 import com.nikhil.yt.constants.InnerTubeCookieKey
-import com.nikhil.yt.constants.QuickPicks
-import com.nikhil.yt.constants.QuickPicksKey
 import com.nikhil.yt.constants.YtmSyncKey
 import com.nikhil.yt.db.MusicDatabase
 import com.nikhil.yt.db.entities.*
-import com.nikhil.yt.extensions.toEnum
 import com.nikhil.yt.models.SimilarRecommendation
 import com.nikhil.yt.utils.dataStore
 import com.nikhil.yt.utils.get
 import com.nikhil.yt.utils.SyncUtils
 import com.nikhil.yt.utils.reportException
-import com.nikhil.yt.ui.utils.resize
-import com.nikhil.yt.utils.QuickPicksCache
-import com.nikhil.yt.innertube.toHighResThumbnail
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
@@ -47,6 +41,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import timber.log.Timber
 import kotlinx.coroutines.flow.debounce
@@ -65,14 +60,11 @@ class HomeViewModel @Inject constructor(
     val database: MusicDatabase,
     val syncUtils: SyncUtils,
     val forYouEngine: com.nikhil.yt.utils.ForYouSuggestionEngine,
-    private val quickPicksEngine: com.nikhil.yt.utils.QuickPicksRecommendationEngine,
     @PlayerCache private val playerCache: Cache,
     @DownloadCache private val downloadCache: Cache,
     private val mp3Library: com.nikhil.yt.playback.Mp3Library,
     private val downloadUtil: com.nikhil.yt.playback.DownloadUtil,
 ) : ViewModel() {
-    // Same seed for the whole offline session, so the Quick picks do not reshuffle on every refresh.
-    @Volatile private var offlineSeed = System.nanoTime()
     // False while the phone has no working internet. The Home then shows offline mode.
     val isOnline = MutableStateFlow(context.isOnlineNow())
 
@@ -81,19 +73,11 @@ class HomeViewModel @Inject constructor(
     private val isInitialLoadComplete = MutableStateFlow(false)
     val forYouSuggestions = MutableStateFlow<List<com.nikhil.yt.innertube.models.SongItem>?>(null)
 
-    private val quickPicksEnum = context.dataStore.data.map {
-        it[QuickPicksKey].toEnum(QuickPicks.QUICK_PICKS)
-    }.distinctUntilChanged()
-
-    // Songs shown in the carousel: what was played lately.
-    val quickPicks = MutableStateFlow<List<Song>?>(null)
-    // Quick picks list: new songs picked from the mood of the songs played lately.
-    // null = still loading, empty = nothing found.
-    val moodQuickPicks = MutableStateFlow<List<SongItem>?>(null)
-    // Used by the Quick picks list when new songs cannot be loaded.
-    val quickPicksFallback = MutableStateFlow<List<Song>?>(null)
-    private var likedSnapshot: List<Song>? = null
-    private var likedSnapshotTime = 0L
+    val offlineCarousel = MutableStateFlow<List<Song>>(emptyList())
+    val offlineSongs = MutableStateFlow<List<Song>>(emptyList())
+    val songMixTracks = MutableStateFlow<List<SongItem>>(emptyList())
+    private val songMixMutex = Mutex()
+    private var loadedMixEndpoints = emptyList<WatchEndpoint>()
     @Volatile private var forceHomeRefresh = false
     @Volatile private var lastHomeFetchAt = 0L
     val forgottenFavorites = MutableStateFlow<List<Song>?>(null)
@@ -126,116 +110,44 @@ class HomeViewModel @Inject constructor(
         return chips?.filterNot { it.title.contains("podcasts", ignoreCase = true) }
     }
 
-    /** Liked songs, most recently liked first. Kept for a few seconds so one load reads them once. */
-    private suspend fun likedSongsRecentFirst(): List<Song> {
-        val now = System.currentTimeMillis()
-        likedSnapshot?.let { if (now - likedSnapshotTime < 10_000) return it }
-        val list = database.likedSongsByRowIdAsc().first().asReversed()
-        likedSnapshot = list
-        likedSnapshotTime = now
-        return list
-    }
-
     private companion object {
         const val HOME_FRESH_MS = 15 * 60 * 1000L
     }
 
-    private suspend fun getQuickPicks() {
-        val recent = database.recentEvents(60).first()
-            .map { it.song }
-            .distinctBy { it.id }
-            .take(12)
-        // The carousel is filled with liked songs when there are few recent plays.
-        val recentIds = recent.map { it.id }.toHashSet()
-        val likedFill = likedSongsRecentFirst()
-            .filter { it.id !in recentIds }
-            .take(12 - recent.size)
-        val taste = buildTasteBasedQuickPicks()
-        quickPicksFallback.value = taste
-        quickPicks.value = (recent + likedFill).ifEmpty { taste }
-        prefetchThumbnails(quickPicks.value.orEmpty().mapNotNull { it.song.thumbnailUrl?.toHighResThumbnail() })
-    }
+    private suspend fun loadSongMixTracks(
+        page: HomePage?,
+        hideExplicit: Boolean,
+        hideVideo: Boolean,
+        force: Boolean,
+    ) = songMixMutex.withLock {
+        val endpoints = page?.sections.orEmpty().asSequence()
+            .flatMap { it.items.asSequence() }
+            .filterIsInstance<PlaylistItem>()
+            .filter { it.isHomeSongMix }
+            .mapNotNull { it.playEndpoint }
+            .distinctBy { it.playlistId }
+            .take(2)
+            .toList()
+        if (!force && endpoints == loadedMixEndpoints && songMixTracks.value.isNotEmpty()) return@withLock
+        if (endpoints != loadedMixEndpoints) songMixTracks.value = emptyList()
+        if (endpoints.isEmpty()) {
+            loadedMixEndpoints = emptyList()
+            return@withLock
+        }
 
-    // Loads covers into the Coil disk cache right away, so they also show when offline later.
-    private fun prefetchThumbnails(urls: List<String>) {
-        try {
-            val loader = coil3.SingletonImageLoader.get(context)
-            urls.distinct().forEach { url ->
-                loader.enqueue(coil3.request.ImageRequest.Builder(context).data(url).build())
-            }
-        } catch (_: Exception) {
+        // A bounded batch keeps the home feed from fetching every radio it contains.
+        val results = supervisorScope {
+            endpoints.map { endpoint -> async { YouTube.next(endpoint) } }.awaitAll()
+        }
+        if (!isOnline.value || selectedChip.value != null) return@withLock
+        val tracks = results.flatMap { it.getOrNull()?.items.orEmpty() }
+        if (results.any { it.isSuccess }) {
+            loadedMixEndpoints = endpoints
+            songMixTracks.value = tracks.filterExplicit(hideExplicit).filterVideo(hideVideo)
+                .distinctBy { it.id }.take(36)
         }
     }
 
-    private val quickPicksMutex = kotlinx.coroutines.sync.Mutex()
-
-    private suspend fun loadMoodQuickPicks() = quickPicksMutex.withLock {
-        val result = try {
-            buildMoodQuickPicks()
-        } catch (cancelled: kotlinx.coroutines.CancellationException) {
-            throw cancelled
-        } catch (e: Exception) {
-            reportException(e)
-            null
-        }
-        if (result != null) {
-            QuickPicksCache.save(context, result)
-            prefetchThumbnails(result.mapNotNull { it.thumbnail })
-            moodQuickPicks.value = result
-        } else if (moodQuickPicks.value == null) {
-            moodQuickPicks.value = emptyList()
-        }
-    }
-
-    /**
-     * When there is no listening history yet (a new install, or the app data was cleared),
-     * fill the carousel and the Quick picks list from the YouTube Music home feed so the
-     * Home screen looks the same as it does with history.
-     */
-    private fun fillStarterPicksIfNeeded() {
-        if (!quickPicks.value.isNullOrEmpty()) return
-        val songs = homePage.value?.sections.orEmpty()
-            .flatMap { it.items }
-            .filterIsInstance<SongItem>()
-            .distinctBy { it.id }
-        if (songs.size < 4) return
-
-        val carousel = songs.take(12)
-        quickPicks.value = carousel.map { it.toLocalSong() }
-        if (moodQuickPicks.value.isNullOrEmpty()) {
-            moodQuickPicks.value = songs.drop(carousel.size).ifEmpty { songs }.take(20)
-        }
-    }
-
-    private fun SongItem.toLocalSong() = Song(
-        song = SongEntity(
-            id = id,
-            title = title,
-            duration = duration ?: -1,
-            thumbnailUrl = thumbnail.resize(544, 544),
-            albumId = album?.id,
-            albumName = album?.name,
-            explicit = explicit,
-        ),
-        artists = artists.map {
-            ArtistEntity(id = it.id ?: ArtistEntity.generateArtistId(), name = it.name)
-        },
-    )
-
-    /** Multi-source recommendations based on listening quality, recency and compatible charts. */
-    private suspend fun buildMoodQuickPicks(): List<SongItem> = quickPicksEngine.recommend(
-        hideExplicit = context.dataStore.get(HideExplicitKey, false),
-        hideVideo = context.dataStore.get(HideVideoKey, false),
-        lastListenOnly = quickPicksEnum.first() == QuickPicks.LAST_LISTEN,
-        shownIds = moodQuickPicks.value.orEmpty().map { it.id }.toSet(),
-    )
-
-    private suspend fun buildTasteBasedQuickPicks(): List<Song> = quickPicksEngine.localFallback(
-        hideExplicit = context.dataStore.get(HideExplicitKey, false),
-    )
-
-    // Offline mode: the top 5 most played songs go in the carousel and the Quick picks list is
-    // filled with other songs that are downloaded or fully saved in the cache. Nothing else is shown.
     private suspend fun loadOfflineHome() {
         val hideExplicit = context.dataStore.get(HideExplicitKey, false)
         val mp3Ids = mp3Library.ids()
@@ -249,8 +161,8 @@ class HomeViewModel @Inject constructor(
         }.filterExplicitSongs(hideExplicit)
         val ranked = playable.sortedByDescending { it.song.totalPlayTime }
         val header = ranked.take(5)
-        quickPicks.value = header
-        quickPicksFallback.value = ranked.drop(5).shuffled(kotlin.random.Random(offlineSeed)).take(20).ifEmpty { header }
+        offlineCarousel.value = header
+        offlineSongs.value = ranked.drop(5).take(20).ifEmpty { header }
         allLocalItems.value = ranked.take(25)
         allYtItems.value = emptyList()
     }
@@ -278,7 +190,6 @@ class HomeViewModel @Inject constructor(
             context.onlineFlow().collect { online ->
                 if (isOnline.value == online) return@collect
                 isOnline.value = online
-                if (!online) offlineSeed = System.nanoTime()
                 viewModelScope.launch(Dispatchers.IO) {
                     if (online) load() else loadOfflineHome()
                 }
@@ -310,8 +221,6 @@ class HomeViewModel @Inject constructor(
                 // Read before the launches below, because the Home feed one resets it.
                 val forceRefresh = forceHomeRefresh
 
-                launch { getQuickPicks() }
-                launch { loadMoodQuickPicks() }
                 launch { forgottenFavorites.value = database.forgottenFavorites().first().shuffled().take(20) }
                 launch {
                     val keepListeningSongs = database.mostPlayedSongs(fromTimeStamp, limit = 15, offset = 5)
@@ -343,16 +252,18 @@ class HomeViewModel @Inject constructor(
                         }
                     }
                     // A recent feed is reused. Only an old one, or a pull to refresh, asks the network.
-                    if (!force && feedAgeMs != null && feedAgeMs!! < HOME_FRESH_MS) return@launch
-                    YouTube.home().onSuccess { page ->
-                        lastHomeFetchAt = System.currentTimeMillis()
-                        homePage.value = page.copy(
-                            chips = filterHomeChips(page.chips),
-                            sections = page.sections.map { section ->
-                                section.copy(items = section.items.filterExplicit(hideExplicit).filterVideo(hideVideo))
-                            }
-                        )
-                    }.onFailure { reportException(it) }
+                    if (force || (feedAgeMs ?: Long.MAX_VALUE) >= HOME_FRESH_MS) {
+                        YouTube.home().onSuccess { page ->
+                            lastHomeFetchAt = System.currentTimeMillis()
+                            homePage.value = page.copy(
+                                chips = filterHomeChips(page.chips),
+                                sections = page.sections.map { section ->
+                                    section.copy(items = section.items.filterExplicit(hideExplicit).filterVideo(hideVideo))
+                                }
+                            )
+                        }.onFailure { reportException(it) }
+                    }
+                    if (selectedChip.value == null) loadSongMixTracks(homePage.value, hideExplicit, hideVideo, force)
                 }
 
                 launch {
@@ -388,9 +299,7 @@ class HomeViewModel @Inject constructor(
                 }
             }
 
-            fillStarterPicksIfNeeded()
-
-            allLocalItems.value = (quickPicks.value.orEmpty() + forgottenFavorites.value.orEmpty() + keepListening.value.orEmpty())
+            allLocalItems.value = (forgottenFavorites.value.orEmpty() + keepListening.value.orEmpty())
                 .filter { it is Song || it is Album }
 
             viewModelScope.launch(Dispatchers.IO) {
@@ -490,6 +399,9 @@ class HomeViewModel @Inject constructor(
                 }
             )
             _isLoadingMore.value = false
+            if (selectedChip.value == null && songMixTracks.value.isEmpty()) {
+                loadSongMixTracks(homePage.value, hideExplicit, hideVideo, force = false)
+            }
         }
     }
 
@@ -574,39 +486,12 @@ class HomeViewModel @Inject constructor(
     }
 
     init {
-        // Show a recent cache while the new profile and candidates are loading.
-        viewModelScope.launch(Dispatchers.IO) {
-            QuickPicksCache.load(context)
-                ?.filterExplicit(context.dataStore.get(HideExplicitKey, false))
-                ?.filterVideo(context.dataStore.get(HideVideoKey, false))?.takeIf { it.isNotEmpty() }?.let { cached ->
-                moodQuickPicks.compareAndSet(null, cached)
-            }
-        }
-
         viewModelScope.launch(Dispatchers.IO) {
             load()
         }
 
         watchConnectivity()
         watchOfflineAvailability()
-
-        // After a reinstall the liked songs arrive a few seconds later from the account sync.
-        // When the first likes show up, rebuild the Quick picks with them.
-        viewModelScope.launch(Dispatchers.IO) {
-            var hadLikes: Boolean? = null
-            database.likedSongsCount().map { it > 0 }.distinctUntilChanged().collect { hasLikes ->
-                if (hadLikes == false && hasLikes) {
-                    likedSnapshot = null
-                    try {
-                        getQuickPicks()
-                        loadMoodQuickPicks()
-                    } catch (e: Exception) {
-                        reportException(e)
-                    }
-                }
-                hadLikes = hasLikes
-            }
-        }
 
         viewModelScope.launch(Dispatchers.IO) {
             kotlinx.coroutines.delay(3000)

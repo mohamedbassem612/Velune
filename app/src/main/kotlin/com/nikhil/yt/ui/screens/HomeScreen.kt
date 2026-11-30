@@ -61,6 +61,10 @@ import com.nikhil.yt.db.entities.Album
 import com.nikhil.yt.db.entities.Artist
 import com.nikhil.yt.db.entities.Playlist
 import com.nikhil.yt.db.entities.Song
+import com.nikhil.yt.db.entities.SongEntity
+import com.nikhil.yt.db.entities.ArtistEntity
+import com.nikhil.yt.extensions.toMediaItem
+import com.nikhil.yt.playback.queues.ListQueue
 import com.nikhil.yt.models.toMediaMetadata
 import com.nikhil.yt.playback.queues.LocalAlbumRadio
 import com.nikhil.yt.playback.queues.YouTubeAlbumRadio
@@ -95,17 +99,20 @@ fun HomeScreen(
     val isPlaying by playerConnection.isPlaying.collectAsState()
     val mediaMetadata by playerConnection.mediaMetadata.collectAsState()
 
-    val quickPicks by viewModel.quickPicks.collectAsState()
     val isOnline by viewModel.isOnline.collectAsState()
-    val moodQuickPicksRaw by viewModel.moodQuickPicks.collectAsState()
-    val quickPicksFallback by viewModel.quickPicksFallback.collectAsState()
+    val mixTracks by viewModel.songMixTracks.collectAsState()
+    val offlineCarousel by viewModel.offlineCarousel.collectAsState()
+    val offlineSongs by viewModel.offlineSongs.collectAsState()
+    val mixCarousel = remember(mixTracks) {
+        mixTracks.take((mixTracks.size / 2).coerceAtMost(12)).map { it.toCarouselSong() }
+    }
+    val mixTitle = stringResource(R.string.song_mixes)
     val forgottenFavoritesRaw by viewModel.forgottenFavorites.collectAsState()
     val keepListeningRaw by viewModel.keepListening.collectAsState()
     val homePageRaw by viewModel.homePage.collectAsState()
     val explorePageRaw by viewModel.explorePage.collectAsState()
     val forYouSuggestionsRaw by viewModel.forYouSuggestions.collectAsState()
-    // Offline mode shows only the carousel and the Quick picks list, so the rest is hidden.
-    val moodQuickPicks = if (isOnline) moodQuickPicksRaw else null
+    // Offline mode shows only playable songs from the device.
     val forgottenFavorites = if (isOnline) forgottenFavoritesRaw else null
     val keepListening = if (isOnline) keepListeningRaw else null
     val homePage = if (isOnline) homePageRaw else null
@@ -209,7 +216,7 @@ fun HomeScreen(
                 state = lazylistState,
                 contentPadding = LocalPlayerAwareWindowInsets.current.asPaddingValues()
             ) {
-                if (!isOnline && quickPicks.isNullOrEmpty()) {
+                if (!isOnline && offlineCarousel.isEmpty()) {
                     item { Text(stringResource(R.string.offline_no_playable_songs), modifier = Modifier.padding(24.dp)) }
                 }
                 if (showHomeCategoryChips && isOnline) {
@@ -225,38 +232,34 @@ fun HomeScreen(
                 }
 
             if (selectedChip == null) {
-                quickPicks?.takeIf { it.isNotEmpty() }?.let { picks ->
-            /*
-                item {
-                    NavigationTitle(
-                        title = stringResource(R.string.quick_picks),
-                        modifier = Modifier.animateItem()
-                    )
-                }
-            */
-
-                item {
-                    QuickPicksSection(
-                        quickPicks = picks,
-                        mediaMetadata = mediaMetadata,
-                        isPlaying = isPlaying,
-                        navController = navController,
-                        playerConnection = playerConnection,
-                        menuState = menuState,
-                        haptic = haptic
-                    )
-                }
-            }
-
-
-            val moodSongs = moodQuickPicks
-            run {
-                // While the new songs are still loading (null) the local picks are shown
-                // instead of an empty space.
-                if (!moodSongs.isNullOrEmpty()) {
+                val carousel = if (isOnline) mixCarousel else offlineCarousel
+                if (carousel.isNotEmpty()) {
                     item {
-                        MoodQuickPicksListSection(
-                            songs = moodSongs,
+                        QuickPicksSection(
+                            quickPicks = carousel,
+                            mediaMetadata = mediaMetadata,
+                            isPlaying = isPlaying,
+                            navController = navController,
+                            playerConnection = playerConnection,
+                            menuState = menuState,
+                            haptic = haptic,
+                            onPlaySong = if (isOnline) { song ->
+                                val index = mixTracks.indexOfFirst { it.id == song.id }
+                                if (index >= 0) {
+                                    playerConnection.playQueue(
+                                        ListQueue(mixTitle, mixTracks.map { it.toMediaItem() }, index)
+                                    )
+                                }
+                            } else null,
+                        )
+                    }
+                }
+
+                if (isOnline && mixTracks.isNotEmpty()) {
+                    item {
+                        SongMixTracksSection(
+                            songs = mixTracks,
+                            carouselCount = mixCarousel.size,
                             mediaMetadata = mediaMetadata,
                             isPlaying = isPlaying,
                             navController = navController,
@@ -266,23 +269,20 @@ fun HomeScreen(
                             modifier = Modifier.animateItem()
                         )
                     }
-                } else {
-                    quickPicksFallback?.takeIf { it.isNotEmpty() }?.let { picks ->
-                        item {
-                            QuickPicksListSection(
-                                quickPicks = picks,
-                                mediaMetadata = mediaMetadata,
-                                isPlaying = isPlaying,
-                                navController = navController,
-                                playerConnection = playerConnection,
-                                menuState = menuState,
-                                haptic = haptic,
-                                modifier = Modifier.animateItem()
-                            )
-                        }
+                } else if (!isOnline && offlineSongs.isNotEmpty()) {
+                    item {
+                        QuickPicksListSection(
+                            quickPicks = offlineSongs,
+                            mediaMetadata = mediaMetadata,
+                            isPlaying = isPlaying,
+                            navController = navController,
+                            playerConnection = playerConnection,
+                            menuState = menuState,
+                            haptic = haptic,
+                            modifier = Modifier.animateItem()
+                        )
                     }
                 }
-            }
 
             keepListening?.takeIf { it.isNotEmpty() }?.let { items ->
                 item {
@@ -355,7 +355,9 @@ fun HomeScreen(
             )
             }
 
-            homePage?.sections?.forEach { section ->
+            homePage?.sections?.forEach { source ->
+                val section = source.copy(items = source.items.filterNot { it is PlaylistItem && it.isHomeSongMix })
+                if (section.items.isEmpty()) return@forEach
                 val isCommunity = section.title?.contains("community", ignoreCase = true) == true ||
                     section.title?.contains("From the", ignoreCase = true) == true ||
                     section.title?.contains("Trending", ignoreCase = true) == true &&
@@ -496,3 +498,19 @@ fun HomeScreen(
         }
     }
 }
+
+
+private fun SongItem.toCarouselSong() = Song(
+    song = SongEntity(
+        id = id,
+        title = title,
+        duration = duration ?: -1,
+        thumbnailUrl = thumbnail,
+        albumId = album?.id,
+        albumName = album?.name,
+        explicit = explicit,
+    ),
+    artists = artists.map {
+        ArtistEntity(id = it.id ?: ArtistEntity.generateArtistId(), name = it.name)
+    },
+)
