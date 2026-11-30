@@ -4,8 +4,65 @@
 #include <QFileInfo>
 #include <QFontDatabase>
 #include <QUrl>
+#include <QUrlQuery>
+#include <QJsonDocument>
+#include <limits>
 #include <QUuid>
 namespace velune {
+void DesktopController::loadLyrics() {
+    const auto track = Track::fromWire(music->playback()["song"].toObject());
+    if (lyricsReply) {
+        lyricsReply->disconnect(this);
+        lyricsReply->abort();
+        lyricsReply->deleteLater();
+        lyricsReply = nullptr;
+    }
+    const auto cached = music->connectedLyrics(track.id);
+    view["lyrics"] = cached;
+    if (!cached.isEmpty() || track.id.isEmpty() || track.title.isEmpty() || track.artist.isEmpty()) {
+        emit changed();
+        return;
+    }
+    QUrl url("https://lrclib.net/api/search");
+    QUrlQuery query;
+    query.addQueryItem("track_name", track.title);
+    query.addQueryItem("artist_name", track.artist);
+    url.setQuery(query);
+    QNetworkRequest request(url);
+    request.setRawHeader("User-Agent", "Velune Desktop/0.3.0");
+    request.setTransferTimeout(15000);
+    lyricsReply = lyricsNetwork.get(request);
+    connect(lyricsReply, &QNetworkReply::finished, this, [this, track] {
+        auto *reply = lyricsReply;
+        lyricsReply = nullptr;
+        reply->deleteLater();
+        QString lyrics;
+        int best = std::numeric_limits<int>::max();
+        const bool failed = reply->error() != QNetworkReply::NoError;
+        if (!failed) {
+            const auto matches = QJsonDocument::fromJson(reply->readAll()).array();
+            for (const auto &value : matches) {
+                const auto item = value.toObject();
+                auto text = item["plainLyrics"].toString();
+                if (text.isEmpty())
+                    text = item["syncedLyrics"].toString();
+                const int distance = qAbs(item["duration"].toInt() - track.duration);
+                if (!text.isEmpty() && distance < best) {
+                    best = distance;
+                    lyrics = text;
+                }
+            }
+        }
+        if (!lyrics.isEmpty())
+            music->cacheLyrics(track.id, lyrics);
+        if (music->playback()["song"].toObject()["id"].toString() == track.id) {
+            view["lyrics"] = failed ? QStringLiteral("Could not load lyrics. Open Lyrics to retry.") : lyrics;
+            emit changed();
+        }
+    });
+    view["lyrics"] = "Loading lyrics…";
+    emit changed();
+}
 DesktopController::DesktopController(Library *l, MusicService *m, ConnectClient *c, Discovery *d, QObject *p)
     : QObject(p), library(l), music(m), connectClient(c), discovery(d) {
     backup = new BackupService(l->directory(), this);
@@ -465,8 +522,7 @@ void DesktopController::action(QString name, QVariantMap args) {
     else if (name == "discover")
         discovery->refresh();
     else if (name == "lyrics") {
-        view["lyrics"] = music->connectedLyrics(music->playback()["song"].toObject()["id"].toString());
-        emit changed();
+        loadLyrics();
     } else if (name == "pause" || name == "resume" || name == "next" || name == "previous" || name == "stop")
         music->action(name);
 }

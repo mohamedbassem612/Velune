@@ -11,6 +11,7 @@ class ConnectMediaCache : public QObject {
     ~ConnectMediaCache() override;
     QString path(QString song) const;
     QString cover(QString song) const;
+    void cacheLyrics(QString song, QString text);
     QString lyrics(QString song) const;
     void fetch(const Track &, std::function<void(QString, QString)> done);
     void fetchAssets(const Track &);

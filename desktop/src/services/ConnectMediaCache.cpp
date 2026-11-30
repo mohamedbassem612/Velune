@@ -44,6 +44,11 @@ QString ConnectMediaCache::cover(QString song) const {
     const auto file = stem(song) + ".cover";
     return QFileInfo::exists(file) ? file : QString();
 }
+void ConnectMediaCache::cacheLyrics(QString song, QString text) {
+    const auto data = text.toUtf8();
+    if (!data.isEmpty() && data.size() <= 2 * 1024 * 1024 && save(stem(song) + ".lyrics", data))
+        trim();
+}
 QString ConnectMediaCache::lyrics(QString song) const {
     QFile file(stem(song) + ".lyrics");
     return file.open(QIODevice::ReadOnly) ? QString::fromUtf8(file.read(2 * 1024 * 1024)) : QString();

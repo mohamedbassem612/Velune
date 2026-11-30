@@ -29,14 +29,12 @@ target_link_libraries(velune_core PUBLIC Qt6::Gui Qt6::Network OpenSSL::Crypto P
 qt_add_executable(velune src/main.cpp src/DesktopController.cpp)
 target_link_libraries(velune PRIVATE velune_core Qt6::Quick Qt6::QuickControls2)
 qt_add_qml_module(velune URI Velune VERSION 1.0 RESOURCE_PREFIX / QML_FILES
- qml/LibraryPage.qml qml/GraphicIcon.qml qml/IconButton.qml
  qml/Main.qml qml/ActionButton.qml qml/TrackRow.qml qml/Artwork.qml
  qml/SettingsPage.qml qml/SettingsGroup.qml qml/SettingsToggle.qml qml/SettingsChoice.qml)
 qt_add_executable(velune-login src/login/main.cpp)
 target_link_libraries(velune-login PRIVATE Qt6::Quick Qt6::QuickControls2 Qt6::WebEngineQuick)
 qt_add_qml_module(velune-login URI VeluneLogin VERSION 1.0 RESOURCE_PREFIX / QML_FILES qml/Login.qml)
-qt_add_resources(velune assets PREFIX / FILES assets/velune.svg
- assets/icons/heart.svg assets/icons/playlist.svg assets/icons/plus.svg assets/icons/import.svg assets/icons/refresh.svg assets/icons/back.svg assets/icons/library.svg assets/icons/home.svg assets/icons/search.svg assets/icons/explore.svg assets/icons/download.svg assets/icons/devices.svg assets/icons/settings.svg assets/icons/more.svg)
+qt_add_resources(velune assets PREFIX / FILES assets/velune.svg)
 install(TARGETS velune velune-login RUNTIME DESTINATION bin)
 option(VELUNE_DOWNLOAD_TESTS "Build downloads and Android MP3 compatibility tests" OFF)
 if(VELUNE_DOWNLOAD_TESTS)

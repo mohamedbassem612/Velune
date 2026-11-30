@@ -1652,6 +1652,8 @@ ApplicationWindow {
     }
     Dialog {
         id: lyrics
+        readonly property string songId: root.st.playback?.song?.id || ""
+        onSongIdChanged: if (visible) backend.action("lyrics")
         anchors.centerIn: parent
         width: Math.min(700, root.width - 100)
         height: Math.min(650, root.height - 100)

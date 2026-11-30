@@ -69,6 +69,7 @@ class MusicService : public QObject {
     QString connectedCover(QString song) const {
         return peerCache->cover(song);
     }
+    void cacheLyrics(QString song, QString text) { peerCache->cacheLyrics(song, text); }
     QString connectedLyrics(QString song) const {
         return peerCache->lyrics(song);
     }

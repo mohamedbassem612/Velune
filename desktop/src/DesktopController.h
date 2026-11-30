@@ -3,6 +3,8 @@
 #include "services/Discovery.h"
 #include "services/MusicService.h"
 #include <QElapsedTimer>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
 #include <QVariantMap>
 namespace velune {
 class DesktopController : public QObject {
@@ -43,6 +45,9 @@ class DesktopController : public QObject {
     void refreshCatalog();
     void refreshConnections();
     void updatePlaybackView(const QJsonObject &state);
+    QNetworkAccessManager lyricsNetwork;
+    QNetworkReply *lyricsReply = nullptr;
+    void loadLyrics();
     void search();
     void open(QJsonObject);
     QList<Track> tracks(QJsonArray) const;
