@@ -90,7 +90,7 @@ QJsonObject MusicService::connectSnapshot() const {
                                     {"min", 0},
                                     {"max", 100},
                                     {"muted", engine->volume() <= 0},
-                                    {"fixed", false}};
+                                    {"fixed", false}, {"remoteControllable", true}};
     normalizeSession(s);
     return s;
 }
@@ -154,7 +154,7 @@ void MusicService::prepareConnect(QString transaction, QJsonObject s) {
     preparedSnapshot = s;
     preparedTransfer = transaction;
     releasingConnect = false;
-    prepareDeadline.start(remote->hosting() ? 145000 : 24000);
+    prepareDeadline.start(145000); // Peer destinations may need to receive a complete audio cache.
     startConnectTrack(s);
 }
 void MusicService::abortConnect(QString transaction) {

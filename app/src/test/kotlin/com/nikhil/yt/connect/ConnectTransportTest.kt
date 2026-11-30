@@ -61,6 +61,8 @@ class ConnectTransportTest {
                 try {
                     assertNull(a.pairing.value); assertNull(b.pairing.value)
                     assertFalse(a.pairingOpen.value); assertFalse(b.pairingOpen.value)
+                    assertEquals(1, left.mediaVersion); assertEquals(1, right.mediaVersion)
+                    assertEquals(1, left.assetVersion); assertEquals(1, right.assetVersion)
                     left.write(JSONObject().put("type", "pause"))
                     assertEquals("pause", right.read()!!.getString("type"))
                     assertTrue(ap.contains(tv.id)); assertTrue(bp.contains(phone.id))

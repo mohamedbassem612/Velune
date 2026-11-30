@@ -1,5 +1,6 @@
 #include "ConnectClient.h"
 #include "ConnectHost.h"
+#include "ConnectMesh.h"
 #include "ConnectMediaProvider.h"
 #include "ConnectSession.h"
 #include <QCryptographicHash>
@@ -121,10 +122,51 @@ ConnectClient::ConnectClient(Library *l, QObject *parent) : QObject(parent), lib
     tls.setLocalCertificate(certificate);
     tls.setPrivateKey(key);
     hostServer = new ConnectHost(l, localId, tls, this);
+    mesh = new ConnectMesh(localId, tls, this);
+    invitations = new ConnectMesh(localId, tls, this);
+    invitationDeadline.setSingleShot(true);
+    connect(&invitationDeadline, &QTimer::timeout, this, [this] {
+        cancelInvitation();
+        emit error("Device did not join the playback session.");
+    });
+    connect(invitations, &ConnectMesh::message, this, [this](QString peer, QJsonObject reply) {
+        if (peer == invitedOutput && reply["type"].toString() != "joining") {
+            cancelInvitation();
+            emit error("Device is busy.");
+        }
+    });
+    connect(this, &ConnectClient::statusChanged, this, &ConnectClient::transferAfterJoin, Qt::QueuedConnection);
+    connect(hostServer, &ConnectHost::invitation, this,
+            [this](QString host, quint16 port, QString peer, QString session) {
+        attach(host, port, peer, false, {}, true, session);
+    });
+    probes = new ConnectMesh(localId, tls, this);
+    connect(probes, &ConnectMesh::presence, this, [this](QString peer, QJsonObject summary) {
+        summary.remove("seq");
+        presenceSeen[peer] = QDateTime::currentMSecsSinceEpoch();
+        if (presence.value(peer) != summary) {
+            presence[peer] = summary;
+            emit presenceChanged();
+        }
+    });
+    connect(probes, &ConnectMesh::lost, this, [this](QString peer) {
+        presenceSeen.remove(peer);
+        if (presence.remove(peer))
+            emit presenceChanged();
+    });
+    connect(mesh, &ConnectMesh::lost, this, &ConnectClient::cancelPeerMedia);
+    connect(mesh, &ConnectMesh::lost, provider, &ConnectMediaProvider::disconnectPeer);
+    connect(mesh, &ConnectMesh::message, this, [this](QString peer, QJsonObject message) {
+        if (message["type"].toString() == "mediaReply")
+            mediaResponse(peer, message);
+        else
+            provider->serve(peer, message, [this, peer](QJsonObject reply) { mesh->send(peer, reply); });
+    });
     connect(hostServer, &ConnectHost::changed, this, [this](QJsonObject s) {
         if (!hosting())
             return;
         state = s;
+        publishPresence();
         emit stateChanged(state);
         emit statusChanged(rendererName());
     });
@@ -161,8 +203,12 @@ bool ConnectClient::hasTarget() const {
 bool ConnectClient::rendersLocally() const {
     return connected() && state["rendererId"].toString() == localId;
 }
+bool ConnectClient::canControlVolume() const {
+    return !connected() || rendersLocally() ||
+           state["deviceVolume"].toObject()["remoteControllable"].toBool(true);
+}
 quint16 ConnectClient::listeningPort() const {
-    return explicitDisconnect && hostServer ? hostServer->port() : 0;
+    return hostServer ? hostServer->port() : 0;
 }
 bool ConnectClient::localAddress(const QHostAddress &a) {
     if (a.isLoopback() || a.isLinkLocal())
@@ -185,42 +231,97 @@ ConnectClient::~ConnectClient() {
         socket->abort();
     }
     provider->disconnectPeer("upstream");
+    mesh->clear();
+    probes->clear();
     hostServer->disconnect(this);
     hostServer->setEnabled(false);
 }
-void ConnectClient::attach(QString h, quint16 p, QString id, bool movePlayback) {
+void ConnectClient::cancelInvitation() {
+    invitedOutput.clear();
+    invitationDeadline.stop();
+    invitations->clear();
+}
+void ConnectClient::transferAfterJoin() {
+    if (invitedOutput.isEmpty())
+        return;
+    if (!connected() || state["sessionId"].toString() != invitedSession || state["epoch"].toDouble() != invitedEpoch) {
+        cancelInvitation();
+        return;
+    }
+    for (const auto member : peerInfo()) {
+        if (member.toObject()["id"].toString() == invitedOutput) {
+            const auto output = invitedOutput;
+            cancelInvitation();
+            chooseOutput(output);
+            return;
+        }
+    }
+}
+void ConnectClient::attach(QString h, quint16 p, QString id, bool movePlayback,
+                           QString outputId, bool preservePlayback, QString sessionToJoin) {
+    cancelInvitation();
+    if (id.size() != 64 || !localAddress(QHostAddress(h)) || p == 0) {
+        emit error("Select a valid local Velune device.");
+        return;
+    }
+    if (connected()) {
+        const auto members = peerInfo();
+        if (id == localId || std::any_of(members.begin(), members.end(), [&id](const QJsonValue &v) {
+                return v.toObject()["id"].toString() == id;
+            })) {
+            if (movePlayback)
+                chooseOutput(outputId.isEmpty() ? id : outputId);
+            return;
+        }
+    }
+    if (connected() && movePlayback && !preservePlayback) {
+        invitedOutput = id;
+        invitedSession = state["sessionId"].toString();
+        invitedEpoch = state["epoch"].toDouble();
+        invitationDeadline.start(20000);
+        invitations->invite({{"id", id}, {"host", h}, {"port", p}},
+                            {{"type", "invite"}, {"sessionId", invitedSession}, {"listeningPort", listeningPort()}});
+        return;
+    }
     if (!explicitDisconnect && expected == id && host == h && port == p) {
         if (connected()) {
             if (movePlayback)
                 chooseOutput(expected);
         } else {
-            initialSelection = false;
+            initialSelection = movePlayback;
+            selectionTarget = outputId.isEmpty() ? id : outputId;
+            preserveSelection = preservePlayback;
+            redirectPath = {localId, id};
             retry.stop();
             open();
         }
         return;
     }
-    detach();
-    if (id.size() != 64 || !localAddress(QHostAddress(h)) || p == 0) {
-        emit error("Select a valid local Velune device.");
-        return;
-    }
+    if (sessionToJoin.isEmpty())
+        detach();
+    requiredSession = sessionToJoin;
     host = h;
     port = p;
     expected = id;
     explicitDisconnect = false;
     initialSelection = movePlayback;
-    hostServer->setEnabled(false);
+    selectionTarget = outputId.isEmpty() ? id : outputId;
+    preserveSelection = preservePlayback;
+    redirectPath = {localId, id};
+    hostServer->setCoordinator({{"id", expected}, {"host", host}, {"port", port}});
     emit serverChanged();
     attempts = 0;
     open();
 }
 void ConnectClient::detach() {
+    cancelInvitation();
+    requiredSession.clear();
     if (!preparation.isEmpty()) {
         emit abortRequested(preparation);
         preparation.clear();
     }
     cancelPeerMedia(expected);
+    mesh->clear();
     if (hostServer)
         hostServer->disengage();
     explicitDisconnect = true;
@@ -231,6 +332,8 @@ void ConnectClient::detach() {
     sessionReady = false;
     state = {};
     outputs = {};
+    selectionTarget.clear();
+    redirectPath.clear();
     lastRendererId.clear();
     lastRendererName.clear();
     if (socket) {
@@ -314,10 +417,16 @@ void ConnectClient::open() {
 void ConnectClient::fail(const QString &message) {
     if (!socket || retry.isActive() || explicitDisconnect)
         return;
+    if (!requiredSession.isEmpty()) {
+        detach();
+        emit error(message);
+        return;
+    }
     heartbeat.stop();
     watchdog.stop();
     authorized = false;
     sessionReady = false;
+    initialSelection = false;
     if (!preparation.isEmpty()) {
         emit abortRequested(preparation);
         preparation.clear();
@@ -329,6 +438,7 @@ void ConnectClient::fail(const QString &message) {
     for (auto t : pendingCommands)
         t->deleteLater();
     pendingCommands.clear();
+    publishPresence();
     emit statusChanged("Device offline");
     emit error(message);
     retry.start(qMin(30000, 1000 * (1 << qMin(attempts++, 5))) + QRandomGenerator::global()->bounded(400));
@@ -417,14 +527,48 @@ void ConnectClient::receive(QJsonObject m) {
         auto initial = lastLocalState;
         if (!normalizeSession(initial))
             initial = {{"queue", QJsonArray{}}, {"order", QJsonArray{}}, {"index", -1}};
-        send({{"type", "connect"},
+        QJsonObject hello{{"type", "connect"},
               {"deviceType", "desktop"},
-              {"startPlayback", initialSelection && !initial["queue"].toArray().isEmpty()},
+              {"listeningPort", listeningPort()},
+              {"meshVersion", 1},
+              {"transferTarget", selectionTarget},
+              {"preservePlayback", preserveSelection},
+              {"startPlayback", initialSelection},
               {"mediaVersion", 1},
               {"assetVersion", 1},
-              {"state", initial}});
-        initialSelection = false;
+              {"state", initial}};
+        if (!requiredSession.isEmpty())
+            hello["requiredSession"] = requiredSession;
+        send(hello);
         heartbeat.start();
+        return;
+    }
+    if (type == "redirect") {
+        const auto endpoint = m["coordinator"].toObject();
+        const auto nextId = endpoint["id"].toString();
+        const auto nextHost = endpoint["host"].toString();
+        const auto nextPort = endpoint["port"].toInt();
+        if (sessionReady || nextId.size() != 64 || redirectPath.contains(nextId) || redirectPath.size() >= 5 ||
+            !localAddress(QHostAddress(nextHost)) || nextPort <= 0 || nextPort > 65535) {
+            initialSelection = false;
+            fail("Invalid or cyclic Connect session route.");
+            return;
+        }
+        redirectPath.insert(nextId);
+        host = nextHost;
+        port = quint16(nextPort);
+        expected = nextId;
+        hostServer->setCoordinator(endpoint);
+        // A redirect is the only reply that can safely preserve the pending selection.
+        heartbeat.stop();
+        watchdog.stop();
+        retry.stop();
+        socket->disconnect(this);
+        // Defer replacing the socket until read() has finished consuming the current frame.
+        QTimer::singleShot(0, this, [this, nextId] {
+            if (!explicitDisconnect && expected == nextId)
+                open();
+        });
         return;
     }
     if (type == "state") {
@@ -435,6 +579,10 @@ void ConnectClient::receive(QJsonObject m) {
         auto s = m["state"].toObject();
         if (s["sessionId"].toString().isEmpty())
             return;
+        if (!requiredSession.isEmpty() && s["sessionId"].toString() != requiredSession) {
+            fail("Invited session is no longer available.");
+            return;
+        }
         const bool syncEnabled = m["librarySync"].toBool(true);
         if (!syncEnabled && librarySyncEnabled) {
             publishedLibrary = {};
@@ -449,7 +597,9 @@ void ConnectClient::receive(QJsonObject m) {
             const auto label = device["name"].toString().left(100);
             if (id.size() == 64 && !label.isEmpty() && !seen.contains(id)) {
                 seen.insert(id);
-                devices.append(QJsonObject{{"id", id}, {"name", label}});
+                devices.append(QJsonObject{{"id", id}, {"name", label},
+                                           {"host", device["host"]}, {"port", device["port"]},
+                                           {"meshVersion", device["meshVersion"]}});
                 if (devices.size() == 32)
                     break;
             }
@@ -460,6 +610,8 @@ void ConnectClient::receive(QJsonObject m) {
              s["epoch"].toDouble() < state["epoch"].toDouble())) {
             if (outputsChanged && s["revision"] == state["revision"] && s["epoch"] == state["epoch"]) {
                 outputs = devices;
+                hostServer->setMeshSession(state["sessionId"].toString(), devices);
+                mesh->update(state["sessionId"].toString(), devices);
                 emit statusChanged(rendererName());
             }
             return;
@@ -483,9 +635,14 @@ void ConnectClient::receive(QJsonObject m) {
         if (!preparation.isEmpty() && s["rendererId"].toString() == localId &&
             (s["sessionId"] != state["sessionId"] || s["epoch"].toDouble() > state["epoch"].toDouble()))
             preparation.clear();
+        requiredSession.clear();
         state = s;
         outputs = devices;
         sessionReady = true;
+        hostServer->setMeshSession(state["sessionId"].toString(), devices);
+        mesh->update(state["sessionId"].toString(), devices);
+        initialSelection = false; // A reconnect must never replay an earlier transfer request.
+        publishPresence();
         const auto renderer = s["rendererId"].toString();
         if (lastRendererId != renderer)
             lastRendererName.clear();
@@ -550,6 +707,10 @@ void ConnectClient::receive(QJsonObject m) {
     }
 }
 void ConnectClient::command(QJsonObject c) {
+    if (c["name"].toString() == "deviceVolume" && !canControlVolume()) {
+        emit error("Adjust this device's volume on the device itself.");
+        return;
+    }
     if (!connected()) {
         emit error("Connect a device first.");
         return;
@@ -613,6 +774,7 @@ void ConnectClient::chooseOutput(const QString &id) {
 }
 void ConnectClient::rememberLocalPlayback(QJsonObject snapshot) {
     lastLocalState = snapshot;
+    publishPresence();
     if (explicitDisconnect && !hosting())
         hostServer->localState(snapshot);
 }
@@ -676,11 +838,38 @@ QString ConnectClient::rendererName() const {
             return v.toObject()["name"].toString();
     return renderer == lastRendererId && !lastRendererName.isEmpty() ? lastRendererName : "Connected device";
 }
+void ConnectClient::probeDevices(QJsonArray members) {
+    probes->probe(members);
+}
+QJsonObject ConnectClient::devicePresence(QString id) const {
+    return QDateTime::currentMSecsSinceEpoch() - presenceSeen.value(id) <= 16000 ? presence.value(id) : QJsonObject{};
+}
+void ConnectClient::publishPresence() {
+    const auto snapshot = hasTarget() ? state : lastLocalState;
+    hostServer->setPresence({{"rendererId", snapshot["rendererId"].toString(localId)},
+                            {"sessionId", snapshot["sessionId"]},
+                            {"playing", (!hasTarget() || connected()) && snapshot["playing"].toBool()},
+                            {"hasQueue", !snapshot["queue"].toArray().isEmpty()}});
+}
+QStringList ConnectClient::meshPeers() const {
+    auto result = mesh->peers();
+    result.append(hostServer->meshPeers());
+    result.removeDuplicates();
+    return result;
+}
 QStringList ConnectClient::mediaProviders(bool assets) const {
-    if (hosting())
-        return hostServer->providers(assets);
-    return connected() && (assets ? peerAssetVersion : peerMediaVersion) == 1 ? QStringList{expected}
-                                                                              : QStringList{};
+    auto result = hostServer->providers(assets);
+    result.append(mesh->peers());
+    if (!hosting() && connected() && (assets ? peerAssetVersion : peerMediaVersion) == 1)
+        result.prepend(expected);
+    result.removeDuplicates();
+    return result;
+}
+void ConnectClient::sendPeerMedia(QString peer, QJsonObject message) {
+    if (!hosting() && connected() && peer == expected)
+        send(message);
+    else if (!mesh->send(peer, message))
+        hostServer->sendMedia(peer, message);
 }
 QString ConnectClient::requestMedia(QString provider, QJsonObject request,
                                     std::function<void(QJsonObject)> done) {
@@ -693,10 +882,7 @@ QString ConnectClient::requestMedia(QString provider, QJsonObject request,
             return;
         const auto call = mediaCalls.take(id);
         call.timer->deleteLater();
-        if (hosting())
-            hostServer->sendMedia(call.provider, {{"type", "mediaCancel"}, {"requestId", id}});
-        else if (connected() && call.provider == expected)
-            send({{"type", "mediaCancel"}, {"requestId", id}});
+        sendPeerMedia(call.provider, {{"type", "mediaCancel"}, {"requestId", id}});
         call.done({{"ok", false}, {"error", "Media request timed out."}});
     });
     timer->start(request["operation"].toString() == "open" || request["operation"].toString() == "read"
@@ -704,11 +890,8 @@ QString ConnectClient::requestMedia(QString provider, QJsonObject request,
                      : 30000);
     request["type"] = "mediaRequest";
     request["requestId"] = id;
-    if (hosting() &&
-        (hostServer->providers().contains(provider) || hostServer->providers(true).contains(provider)))
-        hostServer->sendMedia(provider, request);
-    else if (connected() && provider == expected)
-        send(request);
+    if (mediaProviders().contains(provider) || mediaProviders(true).contains(provider))
+        sendPeerMedia(provider, request);
     else
         QTimer::singleShot(
             0, this, [this, id, provider] { mediaResponse(provider, {{"requestId", id}, {"ok", false}}); });
@@ -720,10 +903,7 @@ void ConnectClient::cancelMedia(QString id) {
     const auto call = mediaCalls.take(id);
     call.timer->stop();
     call.timer->deleteLater();
-    if (hosting())
-        hostServer->sendMedia(call.provider, {{"type", "mediaCancel"}, {"requestId", id}});
-    else if (connected() && call.provider == expected)
-        send({{"type", "mediaCancel"}, {"requestId", id}});
+    sendPeerMedia(call.provider, {{"type", "mediaCancel"}, {"requestId", id}});
 }
 void ConnectClient::mediaResponse(QString provider, QJsonObject reply) {
     const auto id = reply["requestId"].toString();

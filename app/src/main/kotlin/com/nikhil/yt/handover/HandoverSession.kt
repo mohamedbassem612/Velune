@@ -71,7 +71,8 @@ internal fun HandoverPlayback.offlineMirror(): HandoverPlayback = copy(playing =
 
 /** Real STREAM_MUSIC range, independent of per-track normalization/player gain. */
 data class HandoverVolume(val level: Int = 0, val min: Int = 0, val max: Int = 0,
-                         val muted: Boolean = false, val fixed: Boolean = false) {
+                         val muted: Boolean = false, val fixed: Boolean = false,
+                         val remoteControllable: Boolean = true) {
     val adjustable get() = !fixed && max > min
     fun clamp(requested: Int): Int = requested.coerceIn(min.coerceAtLeast(0), max.coerceAtLeast(min.coerceAtLeast(0)))
 }

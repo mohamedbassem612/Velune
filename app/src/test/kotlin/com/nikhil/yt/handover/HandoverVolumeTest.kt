@@ -15,6 +15,20 @@ class HandoverVolumeTest {
         val next = original.copy(deviceVolume = HandoverVolume(28, 0, 100))
         assertEquals(next.deviceVolume, JSONObject(next.toSessionJson(false).toString()).sessionState(full).deviceVolume)
     }
+    @Test fun phoneRejectsRemoteVolumeWithoutPretendingItsHardwareVolumeIsFixed() {
+        val phone = HandoverVolume(7, 0, 15, remoteControllable = false)
+        assertTrue(phone.adjustable)
+        val full = JSONObject(state(phone).toSessionJson().toString()).sessionState()
+        assertFalse(full.deviceVolume.remoteControllable)
+        val delta = JSONObject(state(phone.copy(level = 8)).toSessionJson(false).toString()).sessionState(full)
+        assertFalse(delta.deviceVolume.remoteControllable)
+        assertEquals(8, delta.deviceVolume.level)
+    }
+    @Test fun legacyDesktopAndTvFramesRetainRemoteVolumeControl() {
+        val frame = state(HandoverVolume(40, 0, 100)).toSessionJson()
+        frame.getJSONObject("deviceVolume").remove("remoteControllable")
+        assertTrue(frame.sessionState().deviceVolume.remoteControllable)
+    }
     @Test fun absoluteVolumeIsBoundedByTheDestinationRange() {
         val volume = HandoverVolume(12, 3, 50)
         assertEquals(3, volume.clamp(-100))

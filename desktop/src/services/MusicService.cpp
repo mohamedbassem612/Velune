@@ -463,7 +463,8 @@ MusicService::~MusicService() {
     cacheService = nullptr;
 }
 bool MusicService::active(PlaybackRequest id) const {
-    return id != 0 && id == playbackGeneration && (connectRenderer || (!remote->hasTarget() && !remoteRoute));
+    return id != 0 && id == playbackGeneration &&
+           (connectRenderer || (!remoteRoute && (!remote->hasTarget() || !remote->connected())));
 }
 void MusicService::cancelPlayback(bool keepPrefetch) {
     trace.finish("cancelled");
@@ -486,14 +487,28 @@ void MusicService::cancelPlayback(bool keepPrefetch) {
     connectLoaded = false;
 }
 void MusicService::updateRoute() {
+    // Connecting does not release the local source. Ownership changes only after preparation.
+    if (remote->hasTarget() && !remote->connected())
+        return;
     if (remote->hasTarget() == remoteRoute)
         return;
     if (remote->hasTarget()) {
         savePlayback();
         localCheckpoint = current;
         remoteRoute = true;
-        cancelPlayback();
-        current["playing"] = false;
+        const auto session = remote->playback();
+        if (remote->rendersLocally() && !engine->source().isEmpty() &&
+            session["queue"] == current["queue"] && session["index"] == current["index"]) {
+            // Adopt the already playing source without reopening its file or stream.
+            connectRenderer = true;
+            renderedSession = session["sessionId"].toString();
+            renderedEpoch = qint64(session["epoch"].toDouble());
+            for (const auto &key : {"sessionId", "epoch", "revision", "queueRevision", "rendererId"})
+                current[key] = session[key];
+        } else {
+            cancelPlayback();
+            current["playing"] = false;
+        }
     } else {
         cancelPlayback();
         connectRenderer = false;

@@ -48,6 +48,19 @@ class ConnectPolicyTest {
         assertTrue(mode.connectAllowed)
     }
 
+    @Test fun meshRoutesRequireLanEndpointAndAnUnvisitedCertificateIdentity() {
+        val visited = setOf(phone)
+        for (host in listOf("192.168.1.104", "10.0.0.2", "172.16.0.8", "169.254.1.2", "127.0.0.1"))
+            assertTrue(ConnectMeshRoute.accept(tv, host, 40277, visited))
+        for (host in listOf("8.8.8.8", "172.32.0.1", "192.168.1.256", "computer.local", "192.168.1.-1", ""))
+            assertFalse(ConnectMeshRoute.accept(tv, host, 40277, visited))
+        assertFalse(ConnectMeshRoute.accept(phone, "192.168.1.104", 40277, visited))
+        assertFalse(ConnectMeshRoute.accept("invalid", "192.168.1.104", 40277, visited))
+        assertFalse(ConnectMeshRoute.accept(tv, "192.168.1.104", 0, visited))
+        assertFalse(ConnectMeshRoute.accept(tv, "192.168.1.104", 65536, visited))
+        assertFalse(ConnectMeshRoute.accept(tv, "192.168.1.104", 40277, (0..4).map { "$it".repeat(64) }.toSet()))
+    }
+
     @Test fun commitmentBindsNonceToAuthenticatedIdentityBeforeReveal() {
         val commitment = ConnectPolicy.nonceCommitment(phone, "nonce-a")
         assertNotEquals(commitment, ConnectPolicy.nonceCommitment(phone, "nonce-b"))

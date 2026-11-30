@@ -12,19 +12,25 @@
 #include <functional>
 namespace velune {
 class ConnectHost;
+class ConnectMesh;
 class ConnectMediaProvider;
 class ConnectClient : public QObject {
     Q_OBJECT
   public:
     explicit ConnectClient(Library *library, QObject *parent = nullptr);
     ~ConnectClient() override;
-    void attach(QString host, quint16 port, QString fingerprint, bool movePlayback = true);
+    void attach(QString host, quint16 port, QString fingerprint, bool movePlayback = true,
+                QString outputId = {}, bool preservePlayback = false, QString requiredSession = {});
     void detach();
     bool connected() const;
     bool hasTarget() const;
     bool hosting() const;
     bool rendersLocally() const;
+    bool canControlVolume() const;
     quint16 listeningPort() const;
+    QStringList meshPeers() const;
+    void probeDevices(QJsonArray members);
+    QJsonObject devicePresence(QString id) const;
     void chooseThisComputer();
     void chooseOutput(const QString &id);
     QString rendererName() const;
@@ -57,6 +63,7 @@ class ConnectClient : public QObject {
     void statusChanged(QString status);
     void error(QString message);
     void serverChanged();
+    void presenceChanged();
     void prepareRequested(QString transferId, QJsonObject state);
     void releaseRequested(QString transferId);
     void abortRequested(QString transferId);
@@ -66,10 +73,21 @@ class ConnectClient : public QObject {
     ConnectMediaProvider *provider = nullptr;
     Library *library;
     ConnectHost *hostServer = nullptr;
+    ConnectMesh *mesh = nullptr;
+    ConnectMesh *invitations = nullptr;
+    QTimer invitationDeadline;
+    QString invitedOutput, invitedSession, requiredSession;
+    double invitedEpoch = 0;
+    void cancelInvitation();
+    void transferAfterJoin();
+    ConnectMesh *probes = nullptr;
+    QMap<QString, QJsonObject> presence;
+    QMap<QString, qint64> presenceSeen;
     QSslSocket *socket = nullptr;
     QSslCertificate certificate;
     QSslKey key;
-    QString localId, expected, name, host;
+    QString localId, expected, name, host, selectionTarget;
+    QSet<QString> redirectPath;
     quint16 port = 0;
     QJsonObject state, publishedLibrary;
     QJsonArray outputs;
@@ -94,7 +112,9 @@ class ConnectClient : public QObject {
     QSet<QString> rendererCommands;
     QStringList rendererCommandOrder;
     qint64 rendererSequence = 0;
-    bool initialSelection = false;
+    bool initialSelection = false, preserveSelection = false;
+    void publishPresence();
+    void sendPeerMedia(QString peer, QJsonObject message);
     void mediaResponse(QString peer, QJsonObject reply);
     void cancelPeerMedia(QString peer);
     void send(QJsonObject message);

@@ -86,6 +86,7 @@ DesktopController::DesktopController(Library *l, MusicService *m, ConnectClient 
         updateConnections();
     });
     connect(c, &ConnectClient::stateChanged, this, updateConnections);
+    connect(c, &ConnectClient::presenceChanged, this, updateConnections);
     connect(d, &Discovery::changed, this, updateConnections);
     connect(m->searchSystem(), &SearchEngine::pageReady, this, [this](QJsonObject page, bool) {
         auto items = page["items"].toArray();
@@ -198,6 +199,10 @@ void DesktopController::refreshCatalog() {
     while (home.size() > 9)
         home.removeLast();
     view["home"] = decorate(home);
+    auto recent = catalog->entries("history", "all", "added", true);
+    while (recent.size() > 100)
+        recent.removeLast();
+    view["recentlyPlayed"] = decorate(recent);
     view["playlists"] = decorate(catalog->entries("playlists", "all", "added", true));
     view["stats"] = catalog->statistics();
     view["downloads"] = downloadsView();
@@ -224,13 +229,21 @@ void DesktopController::refreshConnections() {
         device["connected"] = true;
         devices.append(device);
     }
+    QJsonArray probeEndpoints;
     for (auto device : discovery->devices()) {
         if (connectedIds.contains(device.id))
             continue;
+        const auto presence = connectClient->devicePresence(device.id);
+        const bool hasPlayback = presence["hasQueue"].toBool();
+        const bool playbackHere = hasPlayback && presence["rendererId"].toString() == device.id;
         devices.append(QJsonObject{
-            {"id", device.id}, {"host", device.host}, {"port", device.port}, {"name", device.name}});
+            {"id", device.id}, {"host", device.host}, {"port", device.port}, {"name", device.name},
+            {"hasPlayback", hasPlayback}, {"playbackHere", playbackHere},
+            {"playingHere", playbackHere && presence["playing"].toBool()}});
+        probeEndpoints.append(QJsonObject{{"id", device.id}, {"host", device.host}, {"port", device.port}});
     }
     view["devices"] = devices;
+    connectClient->probeDevices(probeEndpoints);
 }
 void DesktopController::updatePlaybackView(const QJsonObject &state) {
     playbackBasePosition = state["position"].toDouble();
@@ -411,17 +424,42 @@ void DesktopController::action(QString name, QVariantMap args) {
             library->putPlaylist(a["id"].toString(), playlist["name"].toString(), tracks(songs));
             break;
         }
-    } else if (name == "connect") {
+    } else if (name == "connect" || name == "takePlayback") {
         auto id = a["id"].toString();
         for (auto device : discovery->devices())
             if (device.id == id) {
-                connectClient->attach(device.host, device.port, device.id, false);
+                const bool takeHere = name == "takePlayback";
+                connectClient->attach(device.host, device.port, device.id, true,
+                                      takeHere ? connectClient->identity() : device.id, takeHere);
                 break;
             }
     } else if (name == "output")
         connectClient->chooseOutput(a["id"].toString());
-    else if (name == "local")
-        connectClient->chooseThisComputer();
+    else if (name == "local") {
+        if (connectClient->connected()) {
+            connectClient->chooseThisComputer();
+            return;
+        }
+        QList<Device> sources;
+        QSet<QString> renderers;
+        for (auto device : discovery->devices()) {
+            const auto presence = connectClient->devicePresence(device.id);
+            if (!presence["hasQueue"].toBool())
+                continue;
+            const auto renderer = presence["rendererId"].toString();
+            if (!renderers.contains(renderer)) {
+                renderers.insert(renderer);
+                sources.append(device);
+            }
+        }
+        if (sources.size() == 1) {
+            const auto device = sources.first();
+            connectClient->attach(device.host, device.port, device.id, true, connectClient->identity(), true);
+        } else if (sources.size() > 1)
+            emit notification("Choose the device whose playback you want to transfer.");
+        else
+            connectClient->chooseThisComputer();
+    }
     else if (name == "disconnect")
         connectClient->detach();
     else if (name == "discover")

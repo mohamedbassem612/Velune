@@ -24,7 +24,8 @@ class ConnectPeer : public QObject {
     QString session;
     QSet<QString> commands;
     QStringList commandOrder;
-    bool identified = false, attached = false;
+    bool identified = false, attached = false, mesh = false;
+    int listeningPort = 0, meshVersion = 0;
     int mediaVersion = 0, assetVersion = 0;
 };
 ConnectHost::ConnectHost(Library *l, QString identity, QSslConfiguration config, QObject *parent)
@@ -69,11 +70,42 @@ bool ConnectHost::active() const {
     return engaged;
 }
 void ConnectHost::disengage() {
-    setEnabled(false);
+    if (!transferId.isEmpty())
+        failTransfer();
+    const auto copy = peers;
+    for (auto p : copy)
+        lost(p);
+    coordinator = {};
+    meshSession.clear();
+    meshMembers.clear();
     engaged = false;
     state = {};
     QFile::remove(library->directory() + "/connect/session.json");
     emit availabilityChanged();
+}
+void ConnectHost::setPresence(QJsonObject summary) {
+    presence = summary;
+}
+void ConnectHost::setCoordinator(QJsonObject endpoint) {
+    coordinator = endpoint;
+}
+void ConnectHost::setMeshSession(QString sessionId, QJsonArray members) {
+    QSet<QString> allowed;
+    for (auto value : members)
+        allowed.insert(value.toObject()["id"].toString());
+    const auto copy = peers;
+    for (auto p : copy)
+        if (p->mesh && (sessionId != meshSession || !allowed.contains(p->id)))
+            lost(p);
+    meshSession = sessionId;
+    meshMembers = allowed;
+}
+QStringList ConnectHost::meshPeers() const {
+    QStringList result;
+    for (auto p : peers)
+        if (p->mesh)
+            result.append(p->id);
+    return result;
 }
 void ConnectHost::setEnabled(bool value) {
     if (enabled == value)
@@ -193,9 +225,53 @@ void ConnectHost::receive(ConnectPeer *p, QJsonObject m) {
         p->name = m["name"].toString().left(100);
         return;
     }
+    if (!p->attached && !p->mesh && type == "status") {
+        auto summary = presence;
+        summary["type"] = "presence";
+        summary["deviceId"] = id;
+        send(p, summary);
+        return;
+    }
+    if (p->mesh) {
+        if (type == "ping")
+            send(p, {{"type", "pong"}});
+        else if (type == "mediaRequest" || type == "mediaCancel")
+            emit mediaRequest(p->id, m);
+        else if (type == "mediaReply")
+            emit mediaReply(p->id, m);
+        return;
+    }
     if (!p->attached) {
+        if (type == "invite") {
+            const auto session = m["sessionId"].toString();
+            const auto port = m["listeningPort"].toInt();
+            const bool valid = !session.isEmpty() && session.size() <= 128 && port > 0 && port <= 65535;
+            const bool same = session == presence["sessionId"].toString();
+            const bool idle = coordinator.isEmpty() && peerInfo().isEmpty() && !presence["playing"].toBool();
+            const bool accept = valid && (same || idle);
+            send(p, {{"type", accept ? "joining" : "busy"}});
+            if (accept && !same)
+                emit invitation(p->socket.peerAddress().toString(), quint16(port), p->id, session);
+            return;
+        }
+        if (type == "mesh") {
+            if (meshSession.isEmpty() || m["sessionId"].toString() != meshSession || !meshMembers.contains(p->id)) {
+                lost(p);
+                return;
+            }
+            p->mesh = true;
+            p->mediaVersion = p->assetVersion = 1;
+            send(p, {{"type", "meshReady"}, {"sessionId", meshSession}});
+            return;
+        }
+        if (type == "connect" && !coordinator.isEmpty()) {
+            // The selected device is a member, not a second authority. Join its session first.
+            send(p, {{"type", "redirect"}, {"coordinator", coordinator}});
+            return;
+        }
         auto initial = m["state"].toObject();
-        if (type != "connect" || !normalizeSession(initial)) {
+        if (type != "connect" || !normalizeSession(initial) ||
+            (m.contains("requiredSession") && (m["requiredSession"] != state["sessionId"] || m["startPlayback"].toBool()))) {
             lost(p);
             return;
         }
@@ -203,12 +279,20 @@ void ConnectHost::receive(ConnectPeer *p, QJsonObject m) {
             lost(old);
         p->attached = true;
         engaged = true;
+        p->listeningPort = m["listeningPort"].toInt();
+        p->meshVersion = m["meshVersion"].toInt();
         p->mediaVersion = m["mediaVersion"].toInt();
         p->assetVersion = m["assetVersion"].toInt();
         const bool requested = m["startPlayback"].toBool();
+        const auto requestedTarget = m["transferTarget"].toString(id);
+        if (requested && requestedTarget != id && !peer(requestedTarget)) {
+            lost(p);
+            return;
+        }
         const auto attached = peerInfo();
         const bool canSeedQueue = attached.size() == 1 || state["queue"].toArray().isEmpty();
-        if ((requested && canSeedQueue && !initial["queue"].toArray().isEmpty() && transferId.isEmpty()) ||
+        if ((requested && canSeedQueue && !m["preservePlayback"].toBool() &&
+             !initial["queue"].toArray().isEmpty() && transferId.isEmpty()) ||
             state.isEmpty()) {
             state = initial;
             state["sessionId"] = token();
@@ -223,7 +307,7 @@ void ConnectHost::receive(ConnectPeer *p, QJsonObject m) {
         broadcast();
         publishLibrary(p);
         if (requested && !state["queue"].toArray().isEmpty())
-            transfer(id);
+            transfer(requestedTarget);
         return;
     }
     if (type == "ping")
@@ -507,19 +591,27 @@ QJsonArray ConnectHost::peerInfo() const {
     for (auto p : peers)
         if (p->attached)
             result.append(
-                QJsonObject{{"id", p->id}, {"name", p->name}, {"renderer", state["rendererId"] == p->id}});
+                QJsonObject{{"id", p->id}, {"name", p->name}, {"renderer", state["rendererId"] == p->id},
+                            {"host", p->socket.peerAddress().toString()}, {"port", p->listeningPort},
+                            {"meshVersion", p->meshVersion}});
     return result;
 }
 QStringList ConnectHost::providers(bool assets) const {
     QStringList result;
     for (auto p : peers)
-        if (p->attached && (assets ? p->assetVersion == 1 : p->mediaVersion == 1))
+        if ((p->attached || p->mesh) && (assets ? p->assetVersion == 1 : p->mediaVersion == 1))
             result.append(p->id);
     return result;
 }
 void ConnectHost::sendMedia(QString identity, QJsonObject m) {
     if (auto p = peer(identity))
         send(p, m);
+    else
+        for (auto p : peers)
+            if (p->mesh && p->id == identity) {
+                send(p, m);
+                break;
+            }
 }
 void ConnectHost::lost(ConnectPeer *p) {
     if (!peers.removeOne(p))
@@ -529,7 +621,11 @@ void ConnectHost::lost(ConnectPeer *p) {
     p->watchdog.stop();
     p->socket.abort();
     p->deleteLater();
+    if (!p->attached && !p->mesh)
+        return; // Closing a status probe must not cancel a primary peer's audio requests.
     emit peerLost(identity);
+    if (!p->attached)
+        return; // Auxiliary link loss must not mutate the authoritative renderer/session.
     if (!transferId.isEmpty() && (source == identity || destination == identity))
         failTransfer();
     if (state["rendererId"].toString() == identity) {

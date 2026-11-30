@@ -15,6 +15,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument('--build', type=Path, default=ROOT/'build-qml')
 parser.add_argument('--output', type=Path, default=ROOT/'dist/linux-qml')
 parser.add_argument('--qml', type=Path, default=Path(os.environ.get('VELUNE_QML_DIR','/usr/lib/x86_64-linux-gnu/qt6/qml')))
+parser.add_argument('--plugins', type=Path, default=Path('/usr/lib/x86_64-linux-gnu/qt6/plugins'))
 parser.add_argument('--audio-runtime', type=Path, default=Path.home()/'.local/lib/velune/resources/native/lib')
 parser.add_argument('--tools', type=Path, default=Path.home()/'.local/lib/velune/resources/tools')
 parser.add_argument('--ffmpeg', type=Path, default=Path(shutil.which('ffmpeg') or '/usr/bin/ffmpeg'))
@@ -42,7 +43,7 @@ shutil.copytree(args.audio_runtime,out/'native/lib')
 shutil.copytree(args.tools,out/'tools')
 copy(args.ffmpeg,out/'tools/ffmpeg')
 shutil.copytree(args.qml,out/'qml',symlinks=False)
-plugin_root=Path('/usr/lib/x86_64-linux-gnu/qt6/plugins')
+plugin_root=args.plugins
 for name in ('platforms','platformthemes','xcbglintegrations','egldeviceintegrations','imageformats','tls','networkinformation','generic','platforminputcontexts','wayland-shell-integration','wayland-decoration-client','wayland-graphics-integration-client'):
     if (plugin_root/name).is_dir():shutil.copytree(plugin_root/name,out/'plugins'/name)
 # Main UI never uses WebEngine. These files are consumed only by velune-login.

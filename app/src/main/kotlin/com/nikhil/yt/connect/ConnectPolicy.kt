@@ -40,3 +40,20 @@ internal class ConnectModeGate {
     fun enterTogether() { connectAllowed = false }
     fun leaveTogether() { connectAllowed = true }
 }
+
+/** Bounded session routing over authenticated peer links; a route never grants identity trust. */
+internal object ConnectMeshRoute {
+    fun accept(id: String, host: String, port: Int, visited: Set<String>): Boolean {
+        if (!id.matches(Regex("[0-9a-f]{64}")) || id in visited || visited.size >= 5 || port !in 1..65535) return false
+        val parts = host.split('.')
+        if (parts.size != 4) return false
+        val octets = parts.map { part ->
+            if (part.isEmpty() || part.length > 3 || part.any { it !in '0'..'9' }) return false
+            part.toIntOrNull()?.takeIf { it in 0..255 } ?: return false
+        }
+        return octets[0] == 10 || octets[0] == 127 ||
+            (octets[0] == 192 && octets[1] == 168) ||
+            (octets[0] == 172 && octets[1] in 16..31) ||
+            (octets[0] == 169 && octets[1] == 254)
+    }
+}

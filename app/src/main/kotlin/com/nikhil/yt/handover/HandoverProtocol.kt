@@ -47,7 +47,8 @@ internal fun HandoverPlayback.toSessionJson(includeQueue: Boolean = true) = JSON
     put("queueTitle", queueTitle); put("repeat", repeatMode); put("shuffle", shuffle); put("speed", speed)
     put("song", song?.toHandoverJson())
     put("deviceVolume", JSONObject().put("level", deviceVolume.level).put("min", deviceVolume.min)
-        .put("max", deviceVolume.max).put("muted", deviceVolume.muted).put("fixed", deviceVolume.fixed))
+        .put("max", deviceVolume.max).put("muted", deviceVolume.muted).put("fixed", deviceVolume.fixed)
+        .put("remoteControllable", deviceVolume.remoteControllable))
     if (includeQueue) {
         put("queue", JSONArray(queue.map { it.toHandoverJson() }))
         put("order", JSONArray(order))
@@ -79,7 +80,7 @@ internal fun JSONObject.sessionState(base: HandoverPlayback? = null): HandoverPl
             val min = it.optInt("min").coerceAtLeast(0)
             val max = it.optInt("max").coerceAtLeast(min)
             HandoverVolume(it.optInt("level").coerceIn(min, max), min, max,
-                it.optBoolean("muted"), it.optBoolean("fixed"))
+                it.optBoolean("muted"), it.optBoolean("fixed"), it.optBoolean("remoteControllable", true))
         } ?: base?.deviceVolume ?: HandoverVolume(),
     )
 }

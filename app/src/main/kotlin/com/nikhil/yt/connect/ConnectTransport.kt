@@ -99,10 +99,12 @@ internal class ConnectTransport(
         val channel = ConnectChannel(socket, id)
         if (localNetworkAccess) {
             channel.write(JSONObject().put("type", "identity").put("id", identity.id)
-                .put("name", deviceName.take(100)).put("protocol", 4))
+                .put("name", deviceName.take(100)).put("protocol", 4).put("mediaVersion", 1).put("assetVersion", 1))
             val hello = channel.read() ?: error("Peer disconnected")
             require(hello.getString("type") == "identity" && hello.getInt("protocol") == 4 && hello.getString("id") == id)
             channel.name = hello.getString("name").take(100)
+            channel.mediaVersion = hello.optInt("mediaVersion")
+            channel.assetVersion = hello.optInt("assetVersion")
             trust.trust(id, channel.name)
             socket.soTimeout = 15_000
             return@withContext channel
@@ -158,6 +160,8 @@ internal class ConnectTransport(
 /** TLS records provide confidentiality/integrity; channel sequence numbers reject application replay. */
 internal class ConnectChannel(val socket: SSLSocket, val id: String) {
     var name: String = "Velune"
+    var mediaVersion = 0
+    var assetVersion = 0
     private val reader = socket.getInputStream().bufferedReader(Charsets.UTF_8)
     private val writer = socket.getOutputStream().bufferedWriter(Charsets.UTF_8)
     private var outgoing = 0L

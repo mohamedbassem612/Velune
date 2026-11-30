@@ -1,6 +1,7 @@
 #pragma once
 #include "core/Library.h"
 #include <QPointer>
+#include <QSet>
 #include <QSslConfiguration>
 #include <QTcpServer>
 #include <QTimer>
@@ -30,6 +31,11 @@ class ConnectHost : public QObject {
     }
     bool active() const;
     void disengage();
+    // Keep the listening endpoint alive while following another session.
+    void setCoordinator(QJsonObject endpoint);
+    void setPresence(QJsonObject summary);
+    void setMeshSession(QString sessionId, QJsonArray members);
+    QStringList meshPeers() const;
     QJsonObject playback() const {
         return state;
     }
@@ -42,6 +48,7 @@ class ConnectHost : public QObject {
     void prepared(QString transferId, bool ok);
     void released(QString transferId, QJsonObject snapshot);
   signals:
+    void invitation(QString host, quint16 port, QString peer, QString session);
     void changed(QJsonObject);
     void availabilityChanged();
     void error(QString);
@@ -55,11 +62,12 @@ class ConnectHost : public QObject {
 
   private:
     Library *library;
-    QString id;
+    QString id, meshSession;
+    QSet<QString> meshMembers;
     QSslConfiguration tls;
     ConnectListener listener;
     QList<ConnectPeer *> peers;
-    QJsonObject state, publishedLibrary, before;
+    QJsonObject state, publishedLibrary, before, coordinator, presence;
     QString transferId, destination, source, stage;
     QTimer tick, transferTimer;
     bool enabled = false, releaseSent = false, engaged = false;
