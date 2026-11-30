@@ -1,0 +1,394 @@
+diff --git a/app/src/main/kotlin/com/nikhil/yt/playback/MusicService.kt b/app/src/main/kotlin/com/nikhil/yt/playback/MusicService.kt
+index cf1d782..3ab3bda 100644
+--- a/app/src/main/kotlin/com/nikhil/yt/playback/MusicService.kt
++++ b/app/src/main/kotlin/com/nikhil/yt/playback/MusicService.kt
+@@ -159,6 +159,9 @@ import com.nikhil.yt.extensions.directorySizeBytes
+ import com.nikhil.yt.extensions.findNextMediaItemById
+ import com.nikhil.yt.extensions.mediaItems
+ import com.nikhil.yt.extensions.metadata
++import com.nikhil.yt.utils.AutomixCandidate
++import com.nikhil.yt.utils.AutomixBlocklist
++import com.nikhil.yt.utils.AutomixFilter
+ import com.nikhil.yt.extensions.setOffloadEnabled
+ import com.nikhil.yt.extensions.toMediaItem
+ import com.nikhil.yt.extensions.toPersistQueue
+@@ -1852,7 +1855,7 @@ class MusicService :
+                         YouTube
+                             .next(WatchEndpoint(playlistId = it.endpoint.playlistId))
+                             .onSuccess {
+-                                val mediaItems = it.items.map { song -> song.toMediaItem() }
++                                val mediaItems = refineAutomixItems(it.items.map { song -> song.toMediaItem() })
+                                 withContext(Dispatchers.Main) {
+                                     val currentSeed =
+                                         player.currentMetadata?.id?.trim()?.takeIf { it.isNotBlank() }
+@@ -1906,6 +1909,73 @@ class MusicService :
+         player.play()
+     }
+ 
++    private fun MediaItem.toAutomixCandidate(): AutomixCandidate {
++        val meta = metadata
++        return AutomixCandidate(
++            id = meta?.id ?: mediaId,
++            title = meta?.title ?: mediaMetadata.title?.toString().orEmpty(),
++            artist = meta?.artists?.firstOrNull()?.name ?: mediaMetadata.artist?.toString(),
++        )
++    }
++
++    // Removes songs the queue already has (same id, or same title and artist). Used for radio load-more.
++    private suspend fun dropItemsAlreadyInQueue(items: List<MediaItem>): List<MediaItem> {
++        if (items.isEmpty()) return items
++        return try {
++            val queue =
++                withContext(Dispatchers.Main) {
++                    (0 until player.mediaItemCount).map { player.getMediaItemAt(it).toAutomixCandidate() }
++                }
++            val byId = items.associateBy { it.toAutomixCandidate().id }
++            val kept =
++                AutomixFilter.dropQueueDuplicates(
++                    items.map { it.toAutomixCandidate() },
++                    queue.map { it.id }.toSet(),
++                    queue.map { AutomixFilter.songKey(it.title, it.artist) }.toSet(),
++                )
++            kept.mapNotNull { byId[it] }
++        } catch (e: kotlinx.coroutines.CancellationException) {
++            throw e
++        } catch (e: Exception) {
++            Timber.tag("MusicService").w(e, "Queue dedupe failed, adding items as they are")
++            items
++        }
++    }
++
++    // Cleans the automix pool: other versions of queued songs, recently played songs, same-artist streaks.
++    // If anything goes wrong or nothing is left, the original list is returned so automix never breaks.
++    private suspend fun refineAutomixItems(items: List<MediaItem>): List<MediaItem> {
++        if (items.isEmpty()) return items
++        return try {
++            val queueCandidates =
++                withContext(Dispatchers.Main) {
++                    (0 until player.mediaItemCount).map { player.getMediaItemAt(it).toAutomixCandidate() }
++                }
++            val history =
++                withContext(Dispatchers.IO) {
++                    database.recentEvents(AUTOMIX_HISTORY_SIZE).first()
++                }
++            val blocklist =
++                AutomixBlocklist(
++                    queueIds = queueCandidates.map { it.id }.toSet(),
++                    queueKeys = queueCandidates.map { AutomixFilter.songKey(it.title, it.artist) }.toSet(),
++                    historyIds = history.map { it.song.song.id }.toSet(),
++                    historyKeys =
++                        history
++                            .map { AutomixFilter.songKey(it.song.song.title, it.song.artists.firstOrNull()?.name) }
++                            .toSet(),
++                )
++            val byId = items.associateBy { it.toAutomixCandidate().id }
++            val keptIds = AutomixFilter.refine(items.map { it.toAutomixCandidate() }, blocklist)
++            keptIds.mapNotNull { byId[it] }.ifEmpty { items }
++        } catch (e: kotlinx.coroutines.CancellationException) {
++            throw e
++        } catch (e: Exception) {
++            Timber.tag("MusicService").w(e, "Automix refine failed, using unfiltered list")
++            items
++        }
++    }
++
+     fun clearAutomix() {
+         automixJob?.cancel()
+         automixJob = null
+@@ -2013,8 +2083,13 @@ class MusicService :
+                             return@onSuccess
+                         }
+ 
+-                        automixItems.value = pool
+-                        if (pool.isEmpty()) {
++                        val refinedPool = refineAutomixItems(pool)
++                        if (automixSeedMediaId != seedMediaId) {
++                            automixLoading.value = false
++                            return@onSuccess
++                        }
++                        automixItems.value = refinedPool
++                        if (refinedPool.isEmpty()) {
+                             automixError.value = getString(R.string.error_no_similar_songs)
+                         }
+                         automixLoading.value = false
+@@ -3789,7 +3864,7 @@ class MusicService :
+             val mediaItems =
+                 reuseSongMetadata(currentQueue.nextPage()).filterExplicit(dataStore.get(HideExplicitKey, false)).filterVideo(dataStore.get(HideVideoKey, false))
+             if (player.playbackState != STATE_IDLE) {
+-                player.addMediaItems(mediaItems.drop(1))
++                player.addMediaItems(dropItemsAlreadyInQueue(mediaItems.drop(1)))
+             } else {
+                 scope.launch { discordRpc?.stopActivity() }
+             }
+@@ -3922,11 +3997,13 @@ class MusicService :
+                                 YouTube.next(WatchEndpoint(playlistId = nextResult.endpoint.playlistId))
+                             }.onSuccess { automixResult ->
+                                 if (suppressAutoPlayback || player.playbackState == STATE_IDLE) return@onSuccess
+-                                automixItems.value = automixResult.items
+-                                    .map { it.toMediaItem() }
+-                                    .filter { it.mediaId != lastMediaMetadata.id }
+-                                    .filterExplicit(hideExplicit)
+-                                    .filterVideo(hideVideo)
++                                automixItems.value = refineAutomixItems(
++                                    automixResult.items
++                                        .map { it.toMediaItem() }
++                                        .filter { it.mediaId != lastMediaMetadata.id }
++                                        .filterExplicit(hideExplicit)
++                                        .filterVideo(hideVideo),
++                                )
+                             }
+                         }
+                     }
+@@ -5290,6 +5367,7 @@ class MusicService :
+             isPlaybackInactive: Boolean,
+         ): Boolean = (isHostSessionActive && isPlaybackInactive) || stopMusicOnTaskClearEnabled
+ 
++        private const val AUTOMIX_HISTORY_SIZE = 50
+         const val ROOT = "root"
+         const val SONG = "song"
+         const val ARTIST = "artist"
+diff --git a/app/src/main/kotlin/com/nikhil/yt/utils/AutomixFilter.kt b/app/src/main/kotlin/com/nikhil/yt/utils/AutomixFilter.kt
+new file mode 100644
+index 0000000..d8c7b77
+--- /dev/null
++++ b/app/src/main/kotlin/com/nikhil/yt/utils/AutomixFilter.kt
+@@ -0,0 +1,144 @@
++/*
++ * Velune - by Nikhil
++ * Nikhil
++ * Licensed Under GPL-3.0
++ */
++
++package com.nikhil.yt.utils
++
++/**
++ * Quality layer for the automix pool (the songs added to the end of the queue).
++ * YouTube decides which songs are related; this only cleans and reorders them:
++ *  1. drops songs already in the queue, including other versions of the same song
++ *  2. pushes recently played songs out (they only come back if too few fresh ones are left)
++ *  3. spreads artists so the same artist is not repeated back to back
++ * It never adds songs, and never changes YouTube's order except to spread artists.
++ * No Android classes here so it can be unit tested.
++ */
++data class AutomixCandidate(
++    val id: String,
++    val title: String,
++    val artist: String?,
++)
++
++data class AutomixBlocklist(
++    val queueIds: Set<String> = emptySet(),
++    val queueKeys: Set<String> = emptySet(),
++    val historyIds: Set<String> = emptySet(),
++    val historyKeys: Set<String> = emptySet(),
++)
++
++object AutomixFilter {
++    const val MAX_CONSECUTIVE_SAME_ARTIST = 2
++    const val MAX_PER_ARTIST = 4
++    const val MIN_FRESH_BEFORE_REPLAY = 8
++
++    private val bracketed = Regex("""[(\[{][^)\]}]*[)\]}]""")
++    private val trailingVersion =
++        Regex(
++            """\s[-–—|:]\s.*\b(live|remix|remaster(ed)?|version|edit|acoustic|official|lyrics?|audio|video|visuali[sz]er|mix|hd|hq|4k)\b.*$""",
++            RegexOption.IGNORE_CASE,
++        )
++    private val featTail = Regex("""\s(feat\.?|ft\.?|featuring)\s.*$""", RegexOption.IGNORE_CASE)
++    private val nonWord = Regex("""[^\p{L}\p{N}]+""")
++
++    private fun normalize(text: String): String =
++        text.lowercase().replace(nonWord, " ").trim()
++
++    fun normalizeTitle(title: String): String {
++        val stripped =
++            title
++                .replace(bracketed, " ")
++                .replace(trailingVersion, "")
++                .replace(featTail, "")
++        val result = normalize(stripped)
++        return result.ifBlank { normalize(title) }
++    }
++
++    fun normalizeArtist(artist: String?): String = artist?.let(::normalize).orEmpty()
++
++    fun songKey(title: String, artist: String?): String =
++        normalizeTitle(title) + "|" + normalizeArtist(artist)
++
++    /** Returns the ids to keep, in the order they should be added to the queue. */
++    fun refine(
++        candidates: List<AutomixCandidate>,
++        blocklist: AutomixBlocklist,
++        maxPerArtist: Int = MAX_PER_ARTIST,
++        maxConsecutive: Int = MAX_CONSECUTIVE_SAME_ARTIST,
++    ): List<String> {
++        val seenKeys = HashSet<String>()
++        val seenIds = HashSet<String>()
++        val fresh = ArrayList<AutomixCandidate>()
++        val replayed = ArrayList<AutomixCandidate>()
++
++        for (candidate in candidates) {
++            if (candidate.id in blocklist.queueIds || !seenIds.add(candidate.id)) continue
++            val key = songKey(candidate.title, candidate.artist)
++            if (key in blocklist.queueKeys) continue
++            if (!seenKeys.add(key)) continue
++            if (candidate.id in blocklist.historyIds || key in blocklist.historyKeys) {
++                replayed.add(candidate)
++            } else {
++                fresh.add(candidate)
++            }
++        }
++
++        val result = spreadArtists(fresh, maxPerArtist, maxConsecutive)
++        if (result.size < MIN_FRESH_BEFORE_REPLAY) {
++            result += spreadArtists(replayed, maxPerArtist, maxConsecutive, result)
++        }
++        return result.map { it.id }
++    }
++
++    /** Removes songs already in the queue (same id or same title+artist) and repeats inside the list. Keeps order. */
++    fun dropQueueDuplicates(
++        candidates: List<AutomixCandidate>,
++        queueIds: Set<String>,
++        queueKeys: Set<String>,
++    ): List<String> {
++        val seenIds = HashSet<String>()
++        val seenKeys = HashSet<String>()
++        val kept = ArrayList<String>()
++        for (candidate in candidates) {
++            val key = songKey(candidate.title, candidate.artist)
++            if (candidate.id in queueIds || key in queueKeys) continue
++            if (!seenIds.add(candidate.id) || !seenKeys.add(key)) continue
++            kept.add(candidate.id)
++        }
++        return kept
++    }
++
++    private fun spreadArtists(
++        items: List<AutomixCandidate>,
++        maxPerArtist: Int,
++        maxConsecutive: Int,
++        already: List<AutomixCandidate> = emptyList(),
++    ): MutableList<AutomixCandidate> {
++        val output = ArrayList<AutomixCandidate>(items.size)
++        val counts = HashMap<String, Int>()
++        val remaining = ArrayList(items)
++
++        fun artistOf(c: AutomixCandidate) = normalizeArtist(c.artist)
++
++        fun repeatsRecent(c: AutomixCandidate): Boolean {
++            val artist = artistOf(c)
++            if (artist.isEmpty()) return false
++            val recent = (already + output).takeLast(maxConsecutive)
++            return recent.size == maxConsecutive && recent.all { artistOf(it) == artist }
++        }
++
++        while (remaining.isNotEmpty()) {
++            val pick =
++                remaining.firstOrNull { c ->
++                    val artist = artistOf(c)
++                    !repeatsRecent(c) && (artist.isEmpty() || (counts[artist] ?: 0) < maxPerArtist)
++                } ?: remaining.firstOrNull { !repeatsRecent(it) } ?: remaining.first()
++            remaining.remove(pick)
++            output.add(pick)
++            val artist = artistOf(pick)
++            if (artist.isNotEmpty()) counts[artist] = (counts[artist] ?: 0) + 1
++        }
++        return output
++    }
++}
+diff --git a/app/src/test/kotlin/com/nikhil/yt/utils/AutomixFilterTest.kt b/app/src/test/kotlin/com/nikhil/yt/utils/AutomixFilterTest.kt
+new file mode 100644
+index 0000000..b7547a6
+--- /dev/null
++++ b/app/src/test/kotlin/com/nikhil/yt/utils/AutomixFilterTest.kt
+@@ -0,0 +1,89 @@
++package com.nikhil.yt.utils
++
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertTrue
++import org.junit.Test
++
++class AutomixFilterTest {
++    private fun c(id: String, title: String, artist: String?) = AutomixCandidate(id, title, artist)
++
++    @Test fun otherVersionsOfQueuedSongAreDropped() {
++        val queueKeys = setOf(AutomixFilter.songKey("Blinding Lights", "The Weeknd"))
++        val result =
++            AutomixFilter.refine(
++                listOf(
++                    c("a", "Blinding Lights (Official Video)", "The Weeknd"),
++                    c("b", "Blinding Lights - Live", "The Weeknd"),
++                    c("c", "Save Your Tears", "The Weeknd"),
++                ),
++                AutomixBlocklist(queueKeys = queueKeys),
++            )
++        assertEquals(listOf("c"), result)
++    }
++
++    @Test fun duplicatesInsidePoolKeepFirstOnly() {
++        val result =
++            AutomixFilter.refine(
++                listOf(c("a", "Song", "X"), c("b", "Song (Lyrics)", "X"), c("a", "Song", "X")),
++                AutomixBlocklist(),
++            )
++        assertEquals(listOf("a"), result)
++    }
++
++    @Test fun recentlyPlayedAreDroppedWhenEnoughFreshRemain() {
++        val fresh = (1..9).map { c("f$it", "Fresh $it", "Artist $it") }
++        val result =
++            AutomixFilter.refine(
++                listOf(c("old", "Old", "O")) + fresh,
++                AutomixBlocklist(historyIds = setOf("old")),
++            )
++        assertTrue("old" !in result)
++        assertEquals(9, result.size)
++    }
++
++    @Test fun recentlyPlayedComeBackLastWhenTooFewFresh() {
++        val result =
++            AutomixFilter.refine(
++                listOf(c("old", "Old", "O"), c("n", "New", "N")),
++                AutomixBlocklist(historyIds = setOf("old")),
++            )
++        assertEquals(listOf("n", "old"), result)
++    }
++
++    @Test fun sameArtistNeverMoreThanTwoInARowWhenOthersExist() {
++        val input =
++            (1..6).map { c("a$it", "A song $it", "Same") } + (1..6).map { c("b$it", "B song $it", "Other$it") }
++        val ids = AutomixFilter.refine(input, AutomixBlocklist())
++        assertEquals(input.size, ids.size)
++        val artistOf = input.associate { it.id to it.artist }
++        for (i in 2 until ids.size) {
++            val three = listOf(ids[i - 2], ids[i - 1], ids[i]).map { artistOf[it] }
++            assertTrue(three.toSet().size > 1 || three[0] != "Same")
++        }
++    }
++
++    @Test fun nothingIsDroppedBySpreading() {
++        val input = (1..10).map { c("a$it", "Song $it", "Only") }
++        assertEquals(input.map { it.id }, AutomixFilter.refine(input, AutomixBlocklist()))
++    }
++
++    @Test fun arabicTitlesStayDistinct() {
++        val result =
++            AutomixFilter.refine(
++                listOf(c("1", "قصة حب", "عمرو دياب"), c("2", "تملي معاك", "عمرو دياب")),
++                AutomixBlocklist(),
++            )
++        assertEquals(listOf("1", "2"), result)
++    }
++
++    @Test fun loadMoreDropsSongsAlreadyInQueueAndKeepsOrder() {
++        val queueKeys = setOf(AutomixFilter.songKey("بتبعد ليه", "Hamzawy"))
++        val result =
++            AutomixFilter.dropQueueDuplicates(
++                listOf(c("h1", "بتبعد ليه", "Hamzawy"), c("x", "New", "A"), c("h2", "بتبعد ليه", "Hamzawy"), c("y", "New 2", "B"), c("x", "New", "A")),
++                queueIds = setOf("q1"),
++                queueKeys = queueKeys,
++            )
++        assertEquals(listOf("x", "y"), result)
++    }
++}

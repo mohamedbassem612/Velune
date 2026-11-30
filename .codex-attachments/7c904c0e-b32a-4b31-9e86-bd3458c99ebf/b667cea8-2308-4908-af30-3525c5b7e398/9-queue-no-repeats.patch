@@ -1,0 +1,115 @@
+diff --git a/app/src/main/kotlin/com/nikhil/yt/extensions/MediaItemExt.kt b/app/src/main/kotlin/com/nikhil/yt/extensions/MediaItemExt.kt
+index e25735c..a08fd8a 100644
+--- a/app/src/main/kotlin/com/nikhil/yt/extensions/MediaItemExt.kt
++++ b/app/src/main/kotlin/com/nikhil/yt/extensions/MediaItemExt.kt
+@@ -41,6 +41,50 @@ internal fun List<MediaItem>.rankAutomix(seed: MediaItem?, blocklist: AutomixBlo
+     return ids.map(byId::getValue)
+ }
+ 
++/** Same recording under another video id: normalized title + artist. Null when the artist is unknown. */
++private fun MediaItem.repeatKey(): String? =
++    toAutomixCandidate().let { if (it.artist.isNullOrBlank()) null else AutomixFilter.songKey(it.title, it.artist) }
++
++/**
++ * Drops repeats from a radio or watch-next list: the same video id, or the same recording under
++ * another id. The item at [keepIndex] always stays, and the returned index points to it in the
++ * shortened list.
++ */
++internal fun List<MediaItem>.withoutRepeats(keepIndex: Int): Pair<List<MediaItem>, Int> {
++    val keep = getOrNull(keepIndex)
++    val seenIds = HashSet<String>()
++    val seenKeys = HashSet<String>()
++    keep?.let { seenIds.add(it.mediaId); it.repeatKey()?.let(seenKeys::add) }
++    val kept = ArrayList<MediaItem>(size)
++    var newIndex = 0
++    forEachIndexed { index, item ->
++        if (index == keepIndex) {
++            newIndex = kept.size
++            kept.add(item)
++            return@forEachIndexed
++        }
++        val key = item.repeatKey()
++        if (!seenIds.add(item.mediaId) || (key != null && !seenKeys.add(key))) {
++            timber.log.Timber.tag("QueueDedup").d("dropped repeat id=%s title=%s", item.mediaId, item.mediaMetadata.title)
++            return@forEachIndexed
++        }
++        kept.add(item)
++    }
++    return kept to newIndex
++}
++
++/** The items that are not already in [existing] (by id or recording) and not repeated inside this list. */
++internal fun List<MediaItem>.withoutThoseIn(existing: List<MediaItem>): List<MediaItem> {
++    val ids = existing.mapTo(HashSet()) { it.mediaId }
++    val keys = existing.mapNotNullTo(HashSet()) { it.repeatKey() }
++    return filter { item ->
++        val key = item.repeatKey()
++        val fresh = ids.add(item.mediaId) && (key == null || keys.add(key))
++        if (!fresh) timber.log.Timber.tag("QueueDedup").d("not added, already queued id=%s title=%s", item.mediaId, item.mediaMetadata.title)
++        fresh
++    }
++}
++
+ fun Song.toMediaItem() =
+     MediaItem
+         .Builder()
+diff --git a/app/src/main/kotlin/com/nikhil/yt/playback/MusicService.kt b/app/src/main/kotlin/com/nikhil/yt/playback/MusicService.kt
+index 2500089..80c1d41 100644
+--- a/app/src/main/kotlin/com/nikhil/yt/playback/MusicService.kt
++++ b/app/src/main/kotlin/com/nikhil/yt/playback/MusicService.kt
+@@ -158,6 +158,7 @@ import com.nikhil.yt.extensions.findNextMediaItemById
+ import com.nikhil.yt.extensions.mediaItems
+ import com.nikhil.yt.extensions.metadata
+ import com.nikhil.yt.extensions.rankAutomix
++import com.nikhil.yt.extensions.withoutThoseIn
+ import com.nikhil.yt.extensions.toAutomixCandidate
+ import com.nikhil.yt.utils.AutomixBlocklist
+ import com.nikhil.yt.utils.AutomixFilter
+@@ -3823,7 +3824,8 @@ class MusicService :
+             val additions = if (queue is YouTubeQueue && queue.isTrackRadio) refineAutomixItems(mediaItems) else mediaItems.drop(1)
+             if (queue !== currentQueue || suppressAutoPlayback) return@launch
+             if (player.playbackState != STATE_IDLE) {
+-                player.addMediaItems(additions)
++                // Every page is checked against what is queued now, so a song never comes twice.
++                player.addMediaItems(additions.withoutThoseIn((0 until player.mediaItemCount).map { player.getMediaItemAt(it) }))
+             } else {
+                 scope.launch { discordRpc?.stopActivity() }
+             }
+@@ -3854,7 +3856,9 @@ class MusicService :
+                     emptyList()
+                 }
+             if (existingAutomix.isNotEmpty()) {
+-                val filteredAutomix = existingAutomix.filter { it.mediaId !in queueIds }
++                val filteredAutomix = existingAutomix
++                    .filter { it.mediaId !in queueIds }
++                    .withoutThoseIn((0 until player.mediaItemCount).map { player.getMediaItemAt(it) })
+                 if (filteredAutomix.isNotEmpty()) {
+                     player.addMediaItems(filteredAutomix)
+                     filteredAutomix.forEach { autoAddedMediaIds.add(it.mediaId) }
+diff --git a/app/src/main/kotlin/com/nikhil/yt/playback/queues/YouTubeQueue.kt b/app/src/main/kotlin/com/nikhil/yt/playback/queues/YouTubeQueue.kt
+index 5202579..613a996 100644
+--- a/app/src/main/kotlin/com/nikhil/yt/playback/queues/YouTubeQueue.kt
++++ b/app/src/main/kotlin/com/nikhil/yt/playback/queues/YouTubeQueue.kt
+@@ -14,6 +14,7 @@ import com.nikhil.yt.innertube.models.WatchEndpoint
+ import com.nikhil.yt.extensions.rankAutomix
+ import com.nikhil.yt.utils.AutomixBlocklist
+ import com.nikhil.yt.extensions.toMediaItem
++import com.nikhil.yt.extensions.withoutRepeats
+ import com.nikhil.yt.models.MediaMetadata
+ import kotlinx.coroutines.Dispatchers.IO
+ import kotlinx.coroutines.withContext
+@@ -46,10 +47,12 @@ class YouTubeQueue(
+                 )
+             }
+         }
++        // The watch-next list can repeat a song, so it is cleaned before it becomes the queue.
++        val (unique, currentIndex) = items.withoutRepeats(nextResult.currentIndex ?: 0)
+         return Queue.Status(
+             title = nextResult.title,
+-            items = items,
+-            mediaItemIndex = nextResult.currentIndex ?: 0,
++            items = unique,
++            mediaItemIndex = currentIndex,
+         )
+     }
+ 

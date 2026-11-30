@@ -1,0 +1,145 @@
+diff --git a/app/src/main/kotlin/com/nikhil/yt/extensions/MediaItemExt.kt b/app/src/main/kotlin/com/nikhil/yt/extensions/MediaItemExt.kt
+index e25735c..07a104d 100644
+--- a/app/src/main/kotlin/com/nikhil/yt/extensions/MediaItemExt.kt
++++ b/app/src/main/kotlin/com/nikhil/yt/extensions/MediaItemExt.kt
+@@ -41,6 +41,39 @@ internal fun List<MediaItem>.rankAutomix(seed: MediaItem?, blocklist: AutomixBlo
+     return ids.map(byId::getValue)
+ }
+ 
++/**
++ * Drops repeats of the same video id from a radio or watch-next list. The item at [keepIndex]
++ * always stays, and the returned index points to it in the shortened list.
++ * Different recordings with the same title (live, remix) are kept: only the id decides.
++ */
++internal fun List<MediaItem>.withoutRepeats(keepIndex: Int): Pair<List<MediaItem>, Int> {
++    val seen = HashSet<String>()
++    getOrNull(keepIndex)?.let { seen.add(it.mediaId) }
++    val kept = ArrayList<MediaItem>(size)
++    var newIndex = 0
++    forEachIndexed { index, item ->
++        if (index == keepIndex) {
++            newIndex = kept.size
++            kept.add(item)
++        } else if (seen.add(item.mediaId)) {
++            kept.add(item)
++        } else {
++            timber.log.Timber.tag("QueueDedup").d("dropped repeat id=%s title=%s", item.mediaId, item.mediaMetadata.title)
++        }
++    }
++    return kept to newIndex
++}
++
++/** The items whose video id is not in [existing] yet and not repeated inside this list. */
++internal fun List<MediaItem>.withoutThoseIn(existing: List<MediaItem>): List<MediaItem> {
++    val ids = existing.mapTo(HashSet()) { it.mediaId }
++    return filter { item ->
++        val fresh = ids.add(item.mediaId)
++        if (!fresh) timber.log.Timber.tag("QueueDedup").d("not added, already queued id=%s title=%s", item.mediaId, item.mediaMetadata.title)
++        fresh
++    }
++}
++
+ fun Song.toMediaItem() =
+     MediaItem
+         .Builder()
+diff --git a/app/src/main/kotlin/com/nikhil/yt/playback/queues/LocalAlbumRadio.kt b/app/src/main/kotlin/com/nikhil/yt/playback/queues/LocalAlbumRadio.kt
+index 54079b1..961503d 100644
+--- a/app/src/main/kotlin/com/nikhil/yt/playback/queues/LocalAlbumRadio.kt
++++ b/app/src/main/kotlin/com/nikhil/yt/playback/queues/LocalAlbumRadio.kt
+@@ -43,7 +43,11 @@ class LocalAlbumRadio(
+ 
+     override fun hasNextPage(): Boolean = !firstTimeLoaded || continuation != null
+ 
+-    override suspend fun nextPage(): List<MediaItem> = withContext(IO) {
++    private val pages = OneAtATime()
++
++    override suspend fun nextPage(): List<MediaItem> = pages.page { loadPage() }
++
++    private suspend fun loadPage(): List<MediaItem> = withContext(IO) {
+         if (!firstTimeLoaded) {
+             playlistId = YouTube.album(albumWithSongs.album.id).getOrThrow().album.playlistId
+             val nextResult = YouTube.next(endpoint, continuation).getOrThrow()
+diff --git a/app/src/main/kotlin/com/nikhil/yt/playback/queues/OneAtATime.kt b/app/src/main/kotlin/com/nikhil/yt/playback/queues/OneAtATime.kt
+new file mode 100644
+index 0000000..aecb9c4
+--- /dev/null
++++ b/app/src/main/kotlin/com/nikhil/yt/playback/queues/OneAtATime.kt
+@@ -0,0 +1,23 @@
++/*
++ * Velune - guard so a queue never asks for the same page twice at the same time.
++ * Licensed Under GPL-3.0
++ */
++
++package com.nikhil.yt.playback.queues
++
++import androidx.media3.common.MediaItem
++import java.util.concurrent.atomic.AtomicBoolean
++
++internal class OneAtATime {
++    private val busy = AtomicBoolean(false)
++
++    /** Runs [load] unless the previous call is still running. A second caller gets an empty page. */
++    suspend fun page(load: suspend () -> List<MediaItem>): List<MediaItem> {
++        if (!busy.compareAndSet(false, true)) return emptyList()
++        try {
++            return load()
++        } finally {
++            busy.set(false)
++        }
++    }
++}
+diff --git a/app/src/main/kotlin/com/nikhil/yt/playback/queues/YouTubeAlbumRadio.kt b/app/src/main/kotlin/com/nikhil/yt/playback/queues/YouTubeAlbumRadio.kt
+index 7d45c50..ac12ce1 100644
+--- a/app/src/main/kotlin/com/nikhil/yt/playback/queues/YouTubeAlbumRadio.kt
++++ b/app/src/main/kotlin/com/nikhil/yt/playback/queues/YouTubeAlbumRadio.kt
+@@ -43,7 +43,11 @@ class YouTubeAlbumRadio(
+ 
+     override fun hasNextPage(): Boolean = !firstTimeLoaded || continuation != null
+ 
+-    override suspend fun nextPage(): List<MediaItem> = withContext(IO) {
++    private val pages = OneAtATime()
++
++    override suspend fun nextPage(): List<MediaItem> = pages.page { loadPage() }
++
++    private suspend fun loadPage(): List<MediaItem> = withContext(IO) {
+         val nextResult = YouTube.next(endpoint, continuation).getOrThrow()
+         continuation = nextResult.continuation
+         if (!firstTimeLoaded) {
+diff --git a/app/src/main/kotlin/com/nikhil/yt/playback/queues/YouTubeQueue.kt b/app/src/main/kotlin/com/nikhil/yt/playback/queues/YouTubeQueue.kt
+index 5202579..b16c445 100644
+--- a/app/src/main/kotlin/com/nikhil/yt/playback/queues/YouTubeQueue.kt
++++ b/app/src/main/kotlin/com/nikhil/yt/playback/queues/YouTubeQueue.kt
+@@ -14,6 +14,7 @@ import com.nikhil.yt.innertube.models.WatchEndpoint
+ import com.nikhil.yt.extensions.rankAutomix
+ import com.nikhil.yt.utils.AutomixBlocklist
+ import com.nikhil.yt.extensions.toMediaItem
++import com.nikhil.yt.extensions.withoutRepeats
+ import com.nikhil.yt.models.MediaMetadata
+ import kotlinx.coroutines.Dispatchers.IO
+ import kotlinx.coroutines.withContext
+@@ -46,16 +47,22 @@ class YouTubeQueue(
+                 )
+             }
+         }
++        // The watch-next list can repeat a video, so repeats of the same id are removed first.
++        val (unique, currentIndex) = items.withoutRepeats(nextResult.currentIndex ?: 0)
+         return Queue.Status(
+             title = nextResult.title,
+-            items = items,
+-            mediaItemIndex = nextResult.currentIndex ?: 0,
++            items = unique,
++            mediaItemIndex = currentIndex,
+         )
+     }
+ 
+     override fun hasNextPage(): Boolean = continuation != null
+ 
+-    override suspend fun nextPage(): List<MediaItem> {
++    private val pages = OneAtATime()
++
++    override suspend fun nextPage(): List<MediaItem> = pages.page { loadPage() }
++
++    private suspend fun loadPage(): List<MediaItem> {
+         val nextResult =
+             withContext(IO) {
+                 YouTube.next(endpoint, continuation).getOrThrow()

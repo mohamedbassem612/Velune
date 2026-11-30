@@ -9,6 +9,30 @@ class LibraryMergeTest {
     private val song = SyncTrack("song", "Song")
     private val like = SyncLike(song, true, SyncVersion(1, "a"))
 
+    @Test fun matchingCatalogIgnoresDeviceClocksArtworkAndListeningHistory() {
+        val playlist = SyncPlaylist("list", "Playlist", songs = listOf(song), version = like.version)
+        val tv = LibrarySnapshot(device = "tv", counter = 1, likes = listOf(like), playlists = listOf(playlist))
+        val version = SyncVersion(5, "desktop")
+        val desktopSong = song.copy(title = "Desktop title", thumbnail = "art")
+        val desktop = LibrarySnapshot(device = "desktop", counter = 5,
+            likes = listOf(like.copy(track = desktopSong, version = version),
+                SyncLike(SyncTrack("deleted", "Deleted"), false, version)),
+            playlists = listOf(playlist.copy(songs = listOf(desktopSong), thumbnail = "cover", version = version)),
+            history = listOf(SyncHistory(desktopSong, "2026-11-09T12:00", 100)))
+        assertTrue(tv.hasSameConnectCatalog(desktop))
+    }
+
+    @Test fun changedFavoritesOrPlaylistContentsRequireCatalogImport() {
+        val tracks = listOf(song, SyncTrack("second", "Second"))
+        val playlist = SyncPlaylist("list", "Playlist", songs = tracks, version = like.version)
+        val tv = LibrarySnapshot(device = "tv", counter = 1, likes = listOf(like), playlists = listOf(playlist))
+        assertFalse(tv.hasSameConnectCatalog(tv.copy(likes = listOf(like.copy(liked = false)))))
+        assertFalse(tv.hasSameConnectCatalog(tv.copy(playlists = listOf(playlist.copy(removed = true)))))
+        assertFalse(tv.hasSameConnectCatalog(tv.copy(playlists = listOf(playlist.copy(name = "Renamed")))))
+        assertFalse(tv.hasSameConnectCatalog(tv.copy(playlists = listOf(playlist.copy(id = "other-list")))))
+        assertFalse(tv.hasSameConnectCatalog(tv.copy(playlists = listOf(playlist.copy(songs = tracks.reversed())))))
+    }
+
     @Test fun changingPhoneReplacesLikesPlaylistsHistoryAndOldDeletionClocks() {
         val old = LibrarySnapshot(device = "tv", counter = 100,
             likes = listOf(like.copy(liked = false, version = SyncVersion(100, "old-phone"))),

@@ -50,6 +50,19 @@ data class LibrarySnapshot(
     val history: List<SyncHistory> = emptyList(),
 )
 
+internal fun LibrarySnapshot.hasSameConnectCatalog(other: LibrarySnapshot): Boolean {
+    fun LibrarySnapshot.likedIds() = likes.filter { it.liked }.mapTo(hashSetOf()) { it.track.id }
+    fun LibrarySnapshot.activePlaylists() = playlists.filterNot { it.removed }.associateBy { it.id }
+    if (likedIds() != other.likedIds()) return false
+    val localLists = activePlaylists()
+    val remoteLists = other.activePlaylists()
+    return localLists.keys == remoteLists.keys && localLists.all { (id, local) ->
+        val remote = remoteLists.getValue(id)
+        local.name == remote.name && local.browseId == remote.browseId &&
+            local.songs.map { it.id } == remote.songs.map { it.id }
+    }
+}
+
 /** Logical clocks avoid relying on device wall clocks. Deletions retain their version. */
 object LibraryMerge {
     const val HISTORY_LIMIT = 5000

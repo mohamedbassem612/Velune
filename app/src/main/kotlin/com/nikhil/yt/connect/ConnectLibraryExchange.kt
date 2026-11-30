@@ -9,7 +9,14 @@ import org.json.JSONObject
 import java.util.UUID
 
 /** Acknowledged per-connection deltas. Reconnect safely sends a full, idempotent snapshot. */
-internal class ConnectLibraryExchange(private val library: LocalLibrarySync, private val onReceived: () -> Unit = {}, private val tvPeer: String? = null, private val enabled: () -> Boolean = { true }, private val authorized: () -> Boolean) {
+internal class ConnectLibraryExchange(
+    private val library: LocalLibrarySync,
+    private val onReceived: () -> Unit = {},
+    private val onReplacingCatalog: suspend () -> Unit = {},
+    private val tvPeer: String? = null,
+    private val enabled: () -> Boolean = { true },
+    private val authorized: () -> Boolean,
+) {
     private val mutex = Mutex()
     @Volatile private var received = tvPeer == null
     private var acknowledged: LibrarySnapshot? = null
@@ -36,7 +43,13 @@ internal class ConnectLibraryExchange(private val library: LocalLibrarySync, pri
         if (!enabled()) return
         val raw = message.getJSONObject("snapshot").toString()
         require(raw.toByteArray().size <= LocalLibrarySync.MAX_BODY_BYTES)
-        library.accept(library.decode(raw), connect = true, connectPeer = tvPeer, authorized = { authorized() && enabled() })
+        library.accept(
+            library.decode(raw),
+            connect = true,
+            connectPeer = tvPeer,
+            onReplacingCatalog = onReplacingCatalog,
+            authorized = { authorized() && enabled() },
+        )
         received = true
         onReceived()
         send(JSONObject().put("type", "libraryAck").put("exchangeId", message.getString("exchangeId")))

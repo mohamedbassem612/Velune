@@ -1,0 +1,2418 @@
+diff --git a/app/src/main/kotlin/com/nikhil/yt/constants/PreferenceKeys.kt b/app/src/main/kotlin/com/nikhil/yt/constants/PreferenceKeys.kt
+index a6fd52f..e6a3547 100644
+--- a/app/src/main/kotlin/com/nikhil/yt/constants/PreferenceKeys.kt
++++ b/app/src/main/kotlin/com/nikhil/yt/constants/PreferenceKeys.kt
+@@ -13,6 +13,7 @@ import androidx.datastore.preferences.core.floatPreferencesKey
+ import androidx.datastore.preferences.core.intPreferencesKey
+ import androidx.datastore.preferences.core.longPreferencesKey
+ import androidx.datastore.preferences.core.stringPreferencesKey
++import androidx.datastore.preferences.core.stringSetPreferencesKey
+ import java.time.LocalDateTime
+ import java.time.ZoneOffset
+ 
+@@ -115,6 +116,7 @@ val AudioNormalizationKey = booleanPreferencesKey("audioNormalization")
+ val AudioOffload = booleanPreferencesKey("audioOffload")
+ val AudioCrossfadeDurationKey = intPreferencesKey("audioCrossfadeDuration")
+ val AutoLoadMoreKey = booleanPreferencesKey("autoLoadMore")
++val AutomixDislikesKey = stringSetPreferencesKey("automixDislikes")
+ val AutoDownloadOnLikeKey = booleanPreferencesKey("autoDownloadOnLike")
+ val AutoSkipNextOnErrorKey = booleanPreferencesKey("autoSkipNextOnError")
+ val PauseOnDeviceMuteKey = booleanPreferencesKey("pauseOnDeviceMute")
+diff --git a/app/src/main/kotlin/com/nikhil/yt/db/DatabaseDao.kt b/app/src/main/kotlin/com/nikhil/yt/db/DatabaseDao.kt
+index d9a2409..1e7eedf 100644
+--- a/app/src/main/kotlin/com/nikhil/yt/db/DatabaseDao.kt
++++ b/app/src/main/kotlin/com/nikhil/yt/db/DatabaseDao.kt
+@@ -642,6 +642,9 @@ interface DatabaseDao {
+     @Query("SELECT * FROM song WHERE id IN (:songIds)")
+     suspend fun getSongsByIds(songIds: List<String>): List<Song>
+ 
++    @Query("SELECT id FROM song WHERE liked = 1 AND id IN (:songIds)")
++    suspend fun likedSongIds(songIds: List<String>): List<String>
++
+     
+     @Transaction
+     @Query("SELECT * FROM song_artist_map WHERE songId = :songId")
+diff --git a/app/src/main/kotlin/com/nikhil/yt/extensions/MediaItemExt.kt b/app/src/main/kotlin/com/nikhil/yt/extensions/MediaItemExt.kt
+index 9cda624..0374747 100644
+--- a/app/src/main/kotlin/com/nikhil/yt/extensions/MediaItemExt.kt
++++ b/app/src/main/kotlin/com/nikhil/yt/extensions/MediaItemExt.kt
+@@ -18,12 +18,28 @@ import com.nikhil.yt.innertube.models.WatchEndpoint.WatchEndpointMusicSupportedC
+ import com.nikhil.yt.db.entities.Song
+ import com.nikhil.yt.models.MediaMetadata
+ import com.nikhil.yt.models.toMediaMetadata
++import com.nikhil.yt.utils.AutomixBlocklist
++import com.nikhil.yt.utils.AutomixCandidate
++import com.nikhil.yt.utils.AutomixFilter
+ 
+ const val ExtraIsMusicVideo = "com.nikhil.yt.extra.IS_MUSIC_VIDEO"
+ 
+ val MediaItem.metadata: MediaMetadata?
+     get() = localConfiguration?.tag as? MediaMetadata
+ 
++internal fun MediaItem.toAutomixCandidate() = AutomixCandidate(
++    id = mediaId,
++    title = metadata?.title ?: mediaMetadata.title?.toString().orEmpty(),
++    artist = metadata?.artists?.firstOrNull()?.name ?: mediaMetadata.artist?.toString(),
++    album = metadata?.album?.title ?: mediaMetadata.albumTitle?.toString(),
++)
++
++internal fun List<MediaItem>.rankAutomix(seed: MediaItem?, blocklist: AutomixBlocklist): List<MediaItem> {
++    val byId = distinctBy { it.mediaId }.associateBy { it.mediaId }
++    val ids = AutomixFilter.refine(byId.values.map { it.toAutomixCandidate() }, blocklist, seed = seed?.toAutomixCandidate())
++    return ids.map(byId::getValue)
++}
++
+ fun Song.toMediaItem() =
+     MediaItem
+         .Builder()
+diff --git a/app/src/main/kotlin/com/nikhil/yt/playback/DownloadUtil.kt b/app/src/main/kotlin/com/nikhil/yt/playback/DownloadUtil.kt
+index 7a4edb5..3c13160 100644
+--- a/app/src/main/kotlin/com/nikhil/yt/playback/DownloadUtil.kt
++++ b/app/src/main/kotlin/com/nikhil/yt/playback/DownloadUtil.kt
+@@ -46,6 +46,8 @@ import com.nikhil.yt.utils.get
+ import dagger.hilt.android.qualifiers.ApplicationContext
+ import kotlinx.coroutines.*
+ import kotlinx.coroutines.flow.*
++import kotlinx.coroutines.sync.Mutex
++import kotlinx.coroutines.sync.withLock
+ import okhttp3.OkHttpClient
+ import java.time.LocalDateTime
+ import java.util.concurrent.Executors
+@@ -112,6 +114,7 @@ constructor(
+     }
+ 
+     val downloads = MutableStateFlow<Map<String, Download>>(emptyMap())
++    private val mp3RestoreMutex = Mutex()
+ 
+     // Resolve a fresh URL only when both caches miss the requested bytes.
+     private val resolvingNetworkFactory =
+@@ -292,8 +295,7 @@ constructor(
+             downloads.update { current -> result + current }
+ 
+             // Songs already saved as mp3 (also after a reinstall) count as downloaded
+-            mp3Library.restoreFromFolder()
+-            markMp3Downloaded(mp3Library.ids())
++            restoreMp3Library()
+ 
+             // Convert old downloads (and any conversion that was interrupted) to mp3
+             result.values
+@@ -310,11 +312,31 @@ constructor(
+     /** Scans the music folder again, used right after the audio permission is granted. */
+     fun restoreMp3Downloads() {
+         CoroutineScope(Dispatchers.IO).launch {
+-            mp3Library.restoreFromFolder()
+-            markMp3Downloaded(mp3Library.ids())
++            restoreMp3Library()
+         }
+     }
+ 
++    private suspend fun restoreMp3Library() = mp3RestoreMutex.withLock {
++        mp3Library.restoreFromFolder()
++        val ids = mp3Library.ids()
++        try {
++            for (chunk in ids.toList().chunked(500)) {
++                val existing = database.getSongsByIds(chunk).mapTo(hashSetOf()) { it.id }
++                val missing = chunk.filterNot { it in existing }.mapNotNull(mp3Library::readSongMetadata)
++                if (missing.isNotEmpty()) {
++                    database.withTransaction {
++                        missing.forEach { insert(it) }
++                    }
++                }
++            }
++        } catch (e: CancellationException) {
++            throw e
++        } catch (e: Exception) {
++            timber.log.Timber.w(e, "Could not restore song rows from downloaded MP3s")
++        }
++        markMp3Downloaded(mp3Library.ids())
++    }
++
+     /** Makes the app show these songs as downloaded (only for songs the download manager does not know). */
+     fun markMp3Downloaded(ids: Collection<String>) {
+         if (ids.isEmpty()) return
+diff --git a/app/src/main/kotlin/com/nikhil/yt/playback/Mp3Library.kt b/app/src/main/kotlin/com/nikhil/yt/playback/Mp3Library.kt
+index e7ac1e3..b330449 100644
+--- a/app/src/main/kotlin/com/nikhil/yt/playback/Mp3Library.kt
++++ b/app/src/main/kotlin/com/nikhil/yt/playback/Mp3Library.kt
+@@ -11,12 +11,14 @@ import android.content.ContentUris
+ import android.content.ContentValues
+ import android.content.Context
+ import android.content.pm.PackageManager
++import android.media.MediaMetadataRetriever
+ import android.net.Uri
+ import android.os.Build
+ import android.os.Environment
+ import android.provider.MediaStore
+ import androidx.core.content.ContextCompat
+ import androidx.core.net.toUri
++import com.nikhil.yt.models.MediaMetadata
+ import dagger.hilt.android.qualifiers.ApplicationContext
+ import org.jaudiotagger.kt.AudioFormat
+ import org.jaudiotagger.kt.AudioTagger
+@@ -94,7 +96,7 @@ constructor(
+     /**
+      * Looks in Music/Velune for mp3 files made by this app and adds the ones the app
+      * does not know yet (for example after uninstalling and reinstalling).
+-     * The video id is stored inside each mp3 (in its tags), so the file name can be anything.
++     * Uses the embedded video id, or the original Velune filename if the tag cannot be read.
+      * After a reinstall this needs the audio permission, otherwise Android hides the files.
+      */
+     fun restoreFromFolder(): Set<String> {
+@@ -103,15 +105,15 @@ constructor(
+             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) findInMediaStore(knownUris) else findInAppMusicDir(knownUris)
+         }.onFailure { Timber.tag(TAG).w(it, "Scanning the music folder failed") }.getOrDefault(emptyMap())
+ 
+-        val added = mutableSetOf<String>()
+-        val editor = prefs.edit()
+-        found.forEach { (id, uri) ->
+-            if (!prefs.contains(id)) {
+-                editor.putString(id, uri.toString())
+-                added += id
++        val added = synchronized(this) {
++            val newFiles = found.filterKeys { !prefs.contains(it) }
++            if (newFiles.isNotEmpty()) {
++                val editor = prefs.edit()
++                newFiles.forEach { (id, uri) -> editor.putString(id, uri.toString()) }
++                if (!editor.commit()) Timber.tag(TAG).w("Could not persist the restored mp3 index")
+             }
++            newFiles.keys
+         }
+-        editor.commit()
+         if (added.isNotEmpty()) Timber.tag(TAG).i("Restored ${added.size} mp3 songs from the music folder")
+         return added
+     }
+@@ -128,15 +130,16 @@ constructor(
+     private fun findInMediaStore(knownUris: Set<String>): Map<String, Uri> {
+         val result = mutableMapOf<String, Uri>()
+         val collection = MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+-        val projection = arrayOf(MediaStore.Audio.Media._ID)
++        val projection = arrayOf(MediaStore.Audio.Media._ID, MediaStore.Audio.Media.DISPLAY_NAME)
+         val selection = "${MediaStore.Audio.Media.RELATIVE_PATH} LIKE ?"
+         val args = arrayOf("${Environment.DIRECTORY_MUSIC}/$FOLDER_NAME/%")
+         context.contentResolver.query(collection, projection, selection, args, null)?.use { cursor ->
+             val idColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
++            val nameColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DISPLAY_NAME)
+             while (cursor.moveToNext()) {
+                 val uri = ContentUris.withAppendedId(collection, cursor.getLong(idColumn))
+                 if (uri.toString() in knownUris) continue // already known, no need to read it again
+-                val videoId = readVideoId(uri) ?: continue
++                val videoId = readVideoId(uri) ?: videoIdFromFileName(cursor.getString(nameColumn)) ?: continue
+                 result[videoId] = uri
+             }
+         }
+@@ -149,12 +152,38 @@ constructor(
+         dir.listFiles { file -> file.extension.equals("mp3", ignoreCase = true) }?.forEach { file ->
+             val uri = Uri.fromFile(file)
+             if (uri.toString() in knownUris) return@forEach
+-            val videoId = readVideoId(uri) ?: return@forEach
++            val videoId = readVideoId(uri) ?: videoIdFromFileName(file.name) ?: return@forEach
+             result[videoId] = uri
+         }
+         return result
+     }
+ 
++    private fun videoIdFromFileName(name: String?): String? =
++        name?.let { SAVED_FILE_NAME_REGEX.matchEntire(it)?.groupValues?.get(1) }
++
++    /** Rebuilds a missing song row from the MP3 without a network request. */
++    fun readSongMetadata(id: String): MediaMetadata? {
++        val uri = playableUri(id) ?: return null
++        val retriever = MediaMetadataRetriever()
++        return try {
++            retriever.setDataSource(context, uri)
++            val title = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
++            val artist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
++            val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
++            MediaMetadata(
++                id = id,
++                title = title?.takeIf { it.isNotBlank() } ?: id,
++                artists = listOfNotNull(artist?.takeIf { it.isNotBlank() }?.let { MediaMetadata.Artist(null, it) }),
++                duration = durationMs?.let { (it / 1_000).toInt() } ?: -1,
++            )
++        } catch (e: Exception) {
++            Timber.tag(TAG).w(e, "Could not read mp3 metadata for $id")
++            MediaMetadata(id = id, title = id, artists = emptyList(), duration = -1)
++        } finally {
++            runCatching { retriever.release() }
++        }
++    }
++
+     /** Reads the video id that was written inside the mp3 by [writeVideoId]. */
+     private fun readVideoId(uri: Uri): String? =
+         runCatching {
+@@ -273,5 +302,6 @@ constructor(
+         const val FOLDER_NAME = "Velune"
+         private const val ID_PREFIX = "velune:"
+         private val VIDEO_ID_REGEX = Regex("[A-Za-z0-9_-]{11}")
++        private val SAVED_FILE_NAME_REGEX = Regex(""".{1,80}-([A-Za-z0-9_-]{11})(?: \([0-9]+\))?\.(?i:mp3)""")
+     }
+ }
+diff --git a/app/src/main/kotlin/com/nikhil/yt/playback/MusicService.kt b/app/src/main/kotlin/com/nikhil/yt/playback/MusicService.kt
+index ebba9a9..b5a0bc6 100644
+--- a/app/src/main/kotlin/com/nikhil/yt/playback/MusicService.kt
++++ b/app/src/main/kotlin/com/nikhil/yt/playback/MusicService.kt
+@@ -95,6 +95,7 @@ import com.nikhil.yt.constants.AudioOffload
+ import com.nikhil.yt.constants.AudioQualityKey
+ import com.nikhil.yt.constants.AutoDownloadOnLikeKey
+ import com.nikhil.yt.constants.AutoLoadMoreKey
++import com.nikhil.yt.constants.AutomixDislikesKey
+ import com.nikhil.yt.constants.AutoSkipNextOnErrorKey
+ import com.nikhil.yt.constants.AutoStartOnBluetoothKey
+ import com.nikhil.yt.constants.DiscordTokenKey
+@@ -156,7 +157,8 @@ import com.nikhil.yt.extensions.directorySizeBytes
+ import com.nikhil.yt.extensions.findNextMediaItemById
+ import com.nikhil.yt.extensions.mediaItems
+ import com.nikhil.yt.extensions.metadata
+-import com.nikhil.yt.utils.AutomixCandidate
++import com.nikhil.yt.extensions.rankAutomix
++import com.nikhil.yt.extensions.toAutomixCandidate
+ import com.nikhil.yt.utils.AutomixBlocklist
+ import com.nikhil.yt.utils.AutomixFilter
+ import com.nikhil.yt.extensions.setOffloadEnabled
+@@ -220,6 +222,8 @@ import kotlinx.coroutines.flow.stateIn
+ import kotlinx.coroutines.isActive
+ import kotlinx.coroutines.launch
+ import kotlinx.coroutines.runBlocking
++import kotlinx.coroutines.sync.Mutex
++import kotlinx.coroutines.sync.withLock
+ import kotlinx.coroutines.withContext
+ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+ import okhttp3.OkHttpClient
+@@ -417,6 +421,7 @@ class MusicService :
+     private var scrobbleManager: com.nikhil.yt.utils.ScrobbleManager? = null
+ 
+     val automixItems = MutableStateFlow<List<MediaItem>>(emptyList())
++    private val automixFeedbackMutex = Mutex()
+     val automixLoading = MutableStateFlow(false)
+     val automixError = MutableStateFlow<String?>(null)
+     private var automixJob: Job? = null
+@@ -988,9 +993,10 @@ class MusicService :
+                     }
+                     readPersistentObject<PersistQueue>(PERSISTENT_AUTOMIX_FILE)
+                         ?.let { persistedAutomix ->
+-                        val items = persistedAutomix.items.map { it.toMediaItem() }
++                        val seedId = withContext(Dispatchers.Main) { player.currentMetadata?.id } ?: return@let
++                        val items = refineAutomixItems(persistedAutomix.items.map { it.toMediaItem() })
+                         withContext(Dispatchers.Main) {
+-                            if (queueRevision != restoredRevision) return@withContext
++                            if (queueRevision != restoredRevision || player.currentMetadata?.id != seedId) return@withContext
+                             automixItems.value = items
+                             automixSeedMediaId = player.currentMetadata?.id?.trim()?.takeIf { it.isNotBlank() }
+                         }
+@@ -1541,6 +1547,31 @@ class MusicService :
+ 
+     private suspend fun Queue.Status.withStoredSongs() = copy(items = reuseSongMetadata(items))
+ 
++    private suspend fun Queue.initialStatusWithFeedback(): Queue.Status =
++        if (this is YouTubeQueue && isTrackRadio) {
++            getInitialStatus { readAutomixFeedback(it) }
++        } else {
++            getInitialStatus()
++        }
++
++    private suspend fun readAutomixFeedback(items: List<MediaItem>): AutomixBlocklist =
++        automixFeedbackMutex.withLock {
++            AutomixBlocklist(
++                dislikedIds = readDislikedIds(),
++                likedIds = items.map { it.mediaId }.distinct().chunked(500)
++                    .flatMap { database.likedSongIds(it) }.toSet(),
++            )
++        }
++
++    private suspend fun readDislikedIds() = dataStore.getAsync(AutomixDislikesKey, emptySet())
++
++    private suspend fun saveAutomixDislike(mediaId: String, disliked: Boolean) {
++        dataStore.edit {
++            val ids = it[AutomixDislikesKey].orEmpty()
++            it[AutomixDislikesKey] = if (disliked) ids + mediaId else ids - mediaId
++        }
++    }
++
+     internal suspend fun offlinePlayable(id: String): Boolean {
+         if (mp3Library.playableUri(id) != null) return true
+         val length = database.format(id).first()?.contentLength
+@@ -1589,7 +1620,7 @@ class MusicService :
+         if (!handoverController.applyingState && handoverController.selected.value != null) {
+             scope.launch(SilentHandler) {
+                 val status = withContext(Dispatchers.IO) {
+-                    queue.getInitialStatus().withStoredSongs().filterExplicit(dataStore.get(HideExplicitKey, false))
++                    queue.initialStatusWithFeedback().withStoredSongs().filterExplicit(dataStore.get(HideExplicitKey, false))
+                         .filterVideo(dataStore.get(HideVideoKey, false))
+                 }
+                 handoverController.sendQueue(status, playWhenReady)
+@@ -1606,7 +1637,7 @@ class MusicService :
+             scope.launch(SilentHandler) {
+                 val initialStatus =
+                     withContext(Dispatchers.IO) {
+-                        queue.getInitialStatus().withStoredSongs()
++                        queue.initialStatusWithFeedback().withStoredSongs()
+                             .filterExplicit(dataStore.get(HideExplicitKey, false))
+                             .filterVideo(dataStore.get(HideVideoKey, false))
+                     }
+@@ -1678,7 +1709,7 @@ class MusicService :
+         scope.launch(SilentHandler) {
+             var initialStatus =
+                 withContext(Dispatchers.IO) {
+-                    queue.getInitialStatus().withStoredSongs().filterExplicit(dataStore.get(HideExplicitKey, false)).filterVideo(dataStore.get(HideVideoKey, false))
++                    queue.initialStatusWithFeedback().withStoredSongs().filterExplicit(dataStore.get(HideExplicitKey, false)).filterVideo(dataStore.get(HideVideoKey, false))
+                 }
+             if (!isOnlineNow()) {
+                 val selected = initialStatus.items.getOrNull(initialStatus.mediaItemIndex)?.mediaId
+@@ -1795,13 +1826,12 @@ class MusicService :
+         val currentMediaId = currentMediaMetadata.id
+ 
+         scope.launch(SilentHandler) {
+-            val radioQueue = YouTubeQueue(
+-                endpoint = WatchEndpoint(videoId = currentMediaId)
+-            )
++            val radioQueue = YouTubeQueue.radio(currentMediaMetadata)
+             val initialStatus = withContext(Dispatchers.IO) {
+-                radioQueue.getInitialStatus().filterExplicit(dataStore.get(HideExplicitKey, false)).filterVideo(dataStore.get(HideVideoKey, false))
++                radioQueue.initialStatusWithFeedback().filterExplicit(dataStore.get(HideExplicitKey, false)).filterVideo(dataStore.get(HideVideoKey, false))
+             }
+ 
++            if (player.currentMediaItem?.mediaId != currentMediaId || suppressAutoPlayback) return@launch
+             if (initialStatus.title != null) {
+                 queueTitle = initialStatus.title
+             }
+@@ -1848,11 +1878,15 @@ class MusicService :
+                         YouTube
+                             .next(WatchEndpoint(playlistId = it.endpoint.playlistId))
+                             .onSuccess {
+-                                val mediaItems = refineAutomixItems(it.items.map { song -> song.toMediaItem() })
++                                val mediaItems = refineAutomixItems(
++                                    it.items.map { song -> song.toMediaItem() }
++                                        .filterExplicit(dataStore.get(HideExplicitKey, false))
++                                        .filterVideo(dataStore.get(HideVideoKey, false)),
++                                )
+                                 withContext(Dispatchers.Main) {
+                                     val currentSeed =
+                                         player.currentMetadata?.id?.trim()?.takeIf { it.isNotBlank() }
+-                                    if (seedAtRequest != null && currentSeed != seedAtRequest) return@withContext
++                                    if (currentSeed != seedAtRequest) return@withContext
+                                     automixItems.value = mediaItems
+                                     automixSeedMediaId = currentSeed
+                                 }
+@@ -1866,10 +1900,7 @@ class MusicService :
+         item: MediaItem,
+         position: Int,
+     ) {
+-        automixItems.value =
+-            automixItems.value.toMutableList().apply {
+-                removeAt(position)
+-            }
++        if (!takeAutomixItem(item, position)) return
+         addToQueue(listOf(item))
+     }
+ 
+@@ -1877,10 +1908,7 @@ class MusicService :
+         item: MediaItem,
+         position: Int,
+     ) {
+-        automixItems.value =
+-            automixItems.value.toMutableList().apply {
+-                removeAt(position)
+-            }
++        if (!takeAutomixItem(item, position)) return
+         playNext(listOf(item))
+     }
+ 
+@@ -1888,10 +1916,7 @@ class MusicService :
+         item: MediaItem,
+         position: Int,
+     ) {
+-        automixItems.value =
+-            automixItems.value.toMutableList().apply {
+-                removeAt(position)
+-            }
++        if (!takeAutomixItem(item, position)) return
+         suppressAutoPlayback = false
+         player.addMediaItems(
+             if (player.mediaItemCount == 0) 0 else player.currentMediaItemIndex + 1,
+@@ -1902,46 +1927,59 @@ class MusicService :
+         player.play()
+     }
+ 
+-    private fun MediaItem.toAutomixCandidate(): AutomixCandidate {
+-        val meta = metadata
+-        return AutomixCandidate(
+-            id = meta?.id ?: mediaId,
+-            title = meta?.title ?: mediaMetadata.title?.toString().orEmpty(),
+-            artist = meta?.artists?.firstOrNull()?.name ?: mediaMetadata.artist?.toString(),
+-        )
++    private fun takeAutomixItem(item: MediaItem, position: Int): Boolean {
++        val items = automixItems.value
++        if (items.getOrNull(position)?.mediaId != item.mediaId) return false
++        automixItems.value = items.toMutableList().apply { removeAt(position) }
++        return true
+     }
+ 
+-    // Cleans the automix pool: other versions of queued songs, recently played songs, same-artist streaks.
+-    // If anything goes wrong or nothing is left, the original list is returned so automix never breaks.
+-    private suspend fun refineAutomixItems(items: List<MediaItem>): List<MediaItem> {
+-        if (items.isEmpty()) return items
+-        return try {
+-            val queueCandidates =
+-                withContext(Dispatchers.Main) {
+-                    (0 until player.mediaItemCount).map { player.getMediaItemAt(it).toAutomixCandidate() }
++    fun setAutomixDislike(mediaId: String, disliked: Boolean) {
++        scope.launch(SilentHandler) {
++            automixFeedbackMutex.withLock {
++                saveAutomixDislike(mediaId, disliked)
++                if (disliked) {
++                    val unliked = database.withTransaction {
++                        getSongById(mediaId)?.song?.takeIf { it.liked }
++                            ?.localToggleLike()?.also { update(it) }
++                    }
++                    unliked?.let(syncUtils::likeSong)
+                 }
+-            val history =
+-                withContext(Dispatchers.IO) {
+-                    database.recentEvents(AUTOMIX_HISTORY_SIZE).first()
++            }
++            if (disliked) {
++                automixItems.value = automixItems.value.filterNot { it.mediaId == mediaId }
++                if (mediaId in autoAddedMediaIds) {
++                    for (index in player.mediaItemCount - 1 downTo (player.currentMediaItemIndex + 1).coerceAtLeast(0)) {
++                        if (player.getMediaItemAt(index).mediaId == mediaId) player.removeMediaItem(index)
++                    }
++                    autoAddedMediaIds.remove(mediaId)
+                 }
+-            val blocklist =
+-                AutomixBlocklist(
+-                    queueIds = queueCandidates.map { it.id }.toSet(),
+-                    queueKeys = queueCandidates.map { AutomixFilter.songKey(it.title, it.artist) }.toSet(),
+-                    historyIds = history.map { it.song.song.id }.toSet(),
+-                    historyKeys =
+-                        history
+-                            .map { AutomixFilter.songKey(it.song.song.title, it.song.artists.firstOrNull()?.name) }
+-                            .toSet(),
+-                )
+-            val byId = items.associateBy { it.toAutomixCandidate().id }
+-            val keptIds = AutomixFilter.refine(items.map { it.toAutomixCandidate() }, blocklist)
+-            keptIds.mapNotNull { byId[it] }.ifEmpty { items }
+-        } catch (e: kotlinx.coroutines.CancellationException) {
+-            throw e
+-        } catch (e: Exception) {
+-            Timber.tag("MusicService").w(e, "Automix refine failed, using unfiltered list")
+-            items
++            }
++            refreshAutomixForCurrentMedia(force = true)
++        }
++    }
++
++    private suspend fun refineAutomixItems(items: List<MediaItem>): List<MediaItem> {
++        if (items.isEmpty()) return items
++        val (seed, queue) = withContext(Dispatchers.Main) {
++            player.currentMediaItem to (0 until player.mediaItemCount).map { player.getMediaItemAt(it).toAutomixCandidate() }
++        }
++        return withContext(Dispatchers.IO) {
++            val history = try {
++                database.recentEvents(AUTOMIX_HISTORY_SIZE).first()
++            } catch (e: kotlinx.coroutines.CancellationException) {
++                throw e
++            } catch (e: Exception) {
++                Timber.w(e, "Automix history unavailable")
++                emptyList()
++            }
++            val blocklist = readAutomixFeedback(items).copy(
++                queueIds = queue.map { it.id }.toSet(),
++                queueKeys = queue.map { AutomixFilter.songKey(it.title, it.artist) }.toSet(),
++                historyIds = history.map { it.song.song.id }.toSet(),
++                historyKeys = history.map { AutomixFilter.songKey(it.song.song.title, it.song.artists.firstOrNull()?.name) }.toSet(),
++            )
++            items.rankAutomix(seed, blocklist)
+         }
+     }
+ 
+@@ -2017,47 +2055,21 @@ class MusicService :
+                                 .filterExplicit(hideExplicit)
+                                 .filterVideo(hideVideo)
+ 
+-                        val poolBase =
+-                            (fromNext + related)
+-                                .asSequence()
+-                                .distinctBy { it.mediaId }
+-                                .take(50)
+-                                .toList()
+-
+-                        val pool =
+-                            if (poolBase.size >= 25 || result.endpoint.playlistId.isNullOrBlank()) {
+-                                poolBase
+-                            } else {
+-                                val playlistId = result.endpoint.playlistId
+-                                val extra =
+-                                    withContext(Dispatchers.IO) {
+-                                        YouTube.next(WatchEndpoint(playlistId = playlistId))
+-                                    }.getOrNull()
+-                                        ?.items
+-                                        .orEmpty()
+-                                        .map { it.toMediaItem() }
+-                                        .filter { it.mediaId !in queueIds }
+-                                        .filterExplicit(hideExplicit)
+-                                        .filterVideo(hideVideo)
+-
+-                                (poolBase + extra)
+-                                    .asSequence()
+-                                    .distinctBy { it.mediaId }
+-                                    .take(75)
+-                                    .toList()
+-                            }
+-
+-                        if (automixSeedMediaId != seedMediaId) {
+-                            automixLoading.value = false
+-                            return@onSuccess
++                        val base = fromNext + related
++                        var refinedPool = refineAutomixItems(base)
++                        val playlistId = result.endpoint.playlistId
++                        if (refinedPool.size < 25 && !playlistId.isNullOrBlank()) {
++                            val extra = withContext(Dispatchers.IO) {
++                                YouTube.next(WatchEndpoint(playlistId = playlistId))
++                            }.getOrNull()?.items.orEmpty()
++                                .map { it.toMediaItem() }
++                                .filterExplicit(hideExplicit)
++                                .filterVideo(hideVideo)
++                            if (extra.isNotEmpty()) refinedPool = refineAutomixItems(base + extra)
+                         }
+ 
+-                        val refinedPool = refineAutomixItems(pool)
+-                        if (automixSeedMediaId != seedMediaId) {
+-                            automixLoading.value = false
+-                            return@onSuccess
+-                        }
+-                        automixItems.value = refinedPool
++                        if (automixSeedMediaId != seedMediaId || player.currentMetadata?.id != seedMediaId) return@onSuccess
++                        automixItems.value = refinedPool.take(75)
+                         if (refinedPool.isEmpty()) {
+                             automixError.value = getString(R.string.error_no_similar_songs)
+                         }
+@@ -2131,24 +2143,6 @@ class MusicService :
+                             automixLoading.value = false
+                             return@onSuccess
+                         }
+-                        val initialQueueIds = (0 until player.mediaItemCount).map { player.getMediaItemAt(it).mediaId }.toSet()
+-                        val filteredFromNext =
+-                            result.items
+-                                .map { it.toMediaItem() }
+-                                .filter { it.mediaId !in initialQueueIds }
+-                                .filterExplicit(hideExplicit)
+-                                .filterVideo(hideVideo)
+-
+-                        val addedNow = ArrayList<MediaItem>(32)
+-
+-                        if (filteredFromNext.isNotEmpty()) {
+-                            val toAdd = filteredFromNext.take(25)
+-                            player.addMediaItems(toAdd)
+-                            toAdd.forEach { autoAddedMediaIds.add(it.mediaId) }
+-                            addedNow.addAll(toAdd)
+-                        }
+-
+-                        val queueIdsAfterNext = (0 until player.mediaItemCount).map { player.getMediaItemAt(it).mediaId }.toSet()
+                         val relatedCandidates =
+                             result.relatedEndpoint?.let { relatedEndpoint ->
+                                 withContext(Dispatchers.IO) {
+@@ -2156,21 +2150,6 @@ class MusicService :
+                                 }.getOrNull()?.songs.orEmpty()
+                             }.orEmpty()
+ 
+-                        val filteredRelated =
+-                            relatedCandidates
+-                                .map { it.toMediaItem() }
+-                                .filter { it.mediaId !in queueIdsAfterNext }
+-                                .filterExplicit(hideExplicit)
+-                                .filterVideo(hideVideo)
+-
+-                        if (addedNow.isEmpty() && filteredRelated.isNotEmpty()) {
+-                            val toAdd = filteredRelated.take(25)
+-                            player.addMediaItems(toAdd)
+-                            toAdd.forEach { autoAddedMediaIds.add(it.mediaId) }
+-                            addedNow.addAll(toAdd)
+-                        }
+-
+-                        val queueIdsAfterAdds = (0 until player.mediaItemCount).map { player.getMediaItemAt(it).mediaId }.toSet()
+                         val playlistId = result.endpoint.playlistId
+                         val automixCandidates =
+                             if (playlistId.isNullOrBlank()) {
+@@ -2181,25 +2160,24 @@ class MusicService :
+                                 }.getOrNull()?.items.orEmpty()
+                             }
+ 
+-                        val filteredAutomix =
+-                            automixCandidates
+-                                .map { it.toMediaItem() }
+-                                .filter { it.mediaId !in queueIdsAfterAdds }
+-                                .filterExplicit(hideExplicit)
+-                                .filterVideo(hideVideo)
+-
+-                        val addedIds = addedNow.map { it.mediaId }.toSet()
+-                        val pool =
+-                            (filteredFromNext + filteredRelated + filteredAutomix)
+-                                .asSequence()
+-                                .distinctBy { it.mediaId }
+-                                .filter { it.mediaId !in addedIds }
+-                                .take(75)
+-                                .toList()
+-
+-                        automixItems.value = pool
+-
+-                        if (addedNow.isEmpty() && pool.isEmpty()) {
++                        val candidates = (result.items + relatedCandidates + automixCandidates)
++                            .distinctBy { it.id }
++                            .map { it.toMediaItem() }
++                            .filterExplicit(hideExplicit)
++                            .filterVideo(hideVideo)
++                        val ranked = refineAutomixItems(candidates)
++                        if (player.currentMediaItem?.mediaId != currentMeta.id || suppressAutoPlayback ||
++                            player.playbackState == STATE_IDLE || automixSeedMediaId != currentMeta.id
++                        ) return@onSuccess
++                        val queuedIds = (0 until player.mediaItemCount).map { player.getMediaItemAt(it).mediaId }.toSet()
++                        val available = ranked.filter { it.mediaId !in queuedIds }
++                        val toAdd = available.take(25)
++                        if (toAdd.isNotEmpty()) {
++                            player.addMediaItems(toAdd)
++                            toAdd.forEach { autoAddedMediaIds.add(it.mediaId) }
++                        }
++                        automixItems.value = available.drop(25).take(75)
++                        if (available.isEmpty()) {
+                             automixError.value = getString(R.string.error_no_similar_songs)
+                         }
+                         automixLoading.value = false
+@@ -3469,28 +3447,37 @@ class MusicService :
+     }
+ 
+     fun toggleLike() {
+-         database.query {
+-             currentSong.value?.let {
+-                 val song = it.song.toggleLike()
+-                 update(song)
+-                 syncUtils.likeSong(song)
+-
+-                 if (dataStore.get(AutoDownloadOnLikeKey, false) && song.liked) {
+-                     val downloadRequest = androidx.media3.exoplayer.offline.DownloadRequest
+-                         .Builder(song.id, song.id.toUri())
+-                         .setCustomCacheKey(song.id)
+-                         .setData(song.title.toByteArray())
+-                         .build()
+-                     androidx.media3.exoplayer.offline.DownloadService.sendAddDownload(
+-                         this@MusicService,
+-                         ExoDownloadService::class.java,
+-                         downloadRequest,
+-                         false
+-                     )
+-                 }
+-             }
+-         }
+-     }
++        val metadata = player.currentMetadata ?: return
++        scope.launch(SilentHandler) {
++            val song = automixFeedbackMutex.withLock {
++                val updated = database.withTransaction {
++                    val existing = getSongById(metadata.id)?.song
++                    val song = (existing ?: metadata.toSongEntity()).toggleLike()
++                    if (existing == null) insert(metadata) { song } else update(song)
++                    song
++                }
++                if (updated.liked && updated.id in readDislikedIds()) {
++                    saveAutomixDislike(updated.id, disliked = false)
++                }
++                updated
++            }
++            syncUtils.likeSong(song)
++            if (song.liked) refreshAutomixForCurrentMedia(force = true)
++            if (dataStore.get(AutoDownloadOnLikeKey, false) && song.liked) {
++                val downloadRequest = androidx.media3.exoplayer.offline.DownloadRequest
++                    .Builder(song.id, song.id.toUri())
++                    .setCustomCacheKey(song.id)
++                    .setData(song.title.toByteArray())
++                    .build()
++                androidx.media3.exoplayer.offline.DownloadService.sendAddDownload(
++                    this@MusicService,
++                    ExoDownloadService::class.java,
++                    downloadRequest,
++                    false,
++                )
++            }
++        }
++    }
+ 
+     fun toggleStartRadio() {
+         startRadioSeamlessly()
+@@ -3830,10 +3817,13 @@ class MusicService :
+         player.repeatMode == REPEAT_MODE_OFF
+     ) {
+         scope.launch(SilentHandler) {
++            val queue = currentQueue
+             val mediaItems =
+-                reuseSongMetadata(currentQueue.nextPage()).filterExplicit(dataStore.get(HideExplicitKey, false)).filterVideo(dataStore.get(HideVideoKey, false))
++                reuseSongMetadata(queue.nextPage()).filterExplicit(dataStore.get(HideExplicitKey, false)).filterVideo(dataStore.get(HideVideoKey, false))
++            val additions = if (queue is YouTubeQueue && queue.isTrackRadio) refineAutomixItems(mediaItems) else mediaItems.drop(1)
++            if (queue !== currentQueue || suppressAutoPlayback) return@launch
+             if (player.playbackState != STATE_IDLE) {
+-                player.addMediaItems(mediaItems.drop(1))
++                player.addMediaItems(additions)
+             } else {
+                 scope.launch { discordRpc?.stopActivity() }
+             }
+@@ -3930,7 +3920,7 @@ class MusicService :
+         scope.launch(SilentHandler) {
+             if (suppressAutoPlayback || player.playbackState == STATE_IDLE || player.mediaItemCount == 0) return@launch
+             val lastMediaMetadata = player.currentMetadata
+-            val existingAutomix = automixItems.value
++            val existingAutomix = automixItems.value.takeIf { automixSeedMediaId == lastMediaMetadata?.id }.orEmpty()
+             if (existingAutomix.isNotEmpty()) {
+                 val filteredAutomix = existingAutomix.filter { it.mediaId != lastMediaMetadata?.id }
+                 if (filteredAutomix.isNotEmpty()) {
+@@ -3949,31 +3939,19 @@ class MusicService :
+                         if (suppressAutoPlayback || player.playbackState == STATE_IDLE || player.mediaItemCount == 0) return@onSuccess
+                         val hideExplicit = dataStore.get(HideExplicitKey, false)
+                         val hideVideo = dataStore.get(HideVideoKey, false)
+-                        val radioItems = nextResult.items
+-                            .map { it.toMediaItem() }
+-                            .filter { it.mediaId != lastMediaMetadata.id }
+-                            .filterExplicit(hideExplicit)
+-                            .filterVideo(hideVideo)
++                        val radioItems = refineAutomixItems(
++                            nextResult.items.map { it.toMediaItem() }
++                                .filterExplicit(hideExplicit)
++                                .filterVideo(hideVideo),
++                        )
+ 
++                        if (player.currentMetadata?.id != lastMediaMetadata.id || player.playbackState != Player.STATE_ENDED || suppressAutoPlayback) return@onSuccess
+                         if (radioItems.isNotEmpty()) {
+                             autoAddedMediaIds.clear()
+                             player.setMediaItems(radioItems, 0, 0)
+                             player.prepare()
+                             player.play()
+                             radioItems.forEach { autoAddedMediaIds.add(it.mediaId) }
+-
+-                            withContext(Dispatchers.IO) {
+-                                YouTube.next(WatchEndpoint(playlistId = nextResult.endpoint.playlistId))
+-                            }.onSuccess { automixResult ->
+-                                if (suppressAutoPlayback || player.playbackState == STATE_IDLE) return@onSuccess
+-                                automixItems.value = refineAutomixItems(
+-                                    automixResult.items
+-                                        .map { it.toMediaItem() }
+-                                        .filter { it.mediaId != lastMediaMetadata.id }
+-                                        .filterExplicit(hideExplicit)
+-                                        .filterVideo(hideVideo),
+-                                )
+-                            }
+                         }
+                     }
+                 }
+diff --git a/app/src/main/kotlin/com/nikhil/yt/playback/queues/YouTubeQueue.kt b/app/src/main/kotlin/com/nikhil/yt/playback/queues/YouTubeQueue.kt
+index d1a7789..5202579 100644
+--- a/app/src/main/kotlin/com/nikhil/yt/playback/queues/YouTubeQueue.kt
++++ b/app/src/main/kotlin/com/nikhil/yt/playback/queues/YouTubeQueue.kt
+@@ -11,6 +11,8 @@ package com.nikhil.yt.playback.queues
+ import androidx.media3.common.MediaItem
+ import com.nikhil.yt.innertube.YouTube
+ import com.nikhil.yt.innertube.models.WatchEndpoint
++import com.nikhil.yt.extensions.rankAutomix
++import com.nikhil.yt.utils.AutomixBlocklist
+ import com.nikhil.yt.extensions.toMediaItem
+ import com.nikhil.yt.models.MediaMetadata
+ import kotlinx.coroutines.Dispatchers.IO
+@@ -20,18 +22,33 @@ class YouTubeQueue(
+     private var endpoint: WatchEndpoint,
+     override val preloadItem: MediaMetadata? = null,
+ ) : Queue {
++    private val seedId = endpoint.videoId?.takeIf { endpoint.playlistId.isNullOrBlank() }
++    val isTrackRadio get() = seedId != null
+     private var continuation: String? = null
+ 
+-    override suspend fun getInitialStatus(): Queue.Status {
++    override suspend fun getInitialStatus(): Queue.Status = getInitialStatus { _ -> AutomixBlocklist() }
++
++    internal suspend fun getInitialStatus(blocklist: suspend (List<MediaItem>) -> AutomixBlocklist): Queue.Status {
+         val nextResult =
+             withContext(IO) {
+                 YouTube.next(endpoint, continuation).getOrThrow()
+             }
+         endpoint = nextResult.endpoint
+         continuation = nextResult.continuation
++        val items = nextResult.items.map { it.toMediaItem() }
++        if (isTrackRadio) {
++            val seed = items.find { it.mediaId == seedId } ?: preloadItem?.toMediaItem()
++            if (seed != null) {
++                return Queue.Status(
++                    title = nextResult.title,
++                    items = listOf(seed) + items.rankAutomix(seed, blocklist(items)),
++                    mediaItemIndex = 0,
++                )
++            }
++        }
+         return Queue.Status(
+             title = nextResult.title,
+-            items = nextResult.items.map { it.toMediaItem() },
++            items = items,
+             mediaItemIndex = nextResult.currentIndex ?: 0,
+         )
+     }
+diff --git a/app/src/main/kotlin/com/nikhil/yt/ui/menu/PlayerMenu.kt b/app/src/main/kotlin/com/nikhil/yt/ui/menu/PlayerMenu.kt
+index 765e254..a4f8666 100644
+--- a/app/src/main/kotlin/com/nikhil/yt/ui/menu/PlayerMenu.kt
++++ b/app/src/main/kotlin/com/nikhil/yt/ui/menu/PlayerMenu.kt
+@@ -108,6 +108,7 @@ import com.nikhil.yt.LocalDownloadUtil
+ import com.nikhil.yt.LocalPlayerConnection
+ import com.nikhil.yt.R
+ import com.nikhil.yt.constants.ArtistSeparatorsKey
++import com.nikhil.yt.constants.AutomixDislikesKey
+ import com.nikhil.yt.constants.EqualizerBandLevelsMbKey
+ import com.nikhil.yt.constants.EqualizerBassBoostEnabledKey
+ import com.nikhil.yt.constants.EqualizerBassBoostStrengthKey
+@@ -157,10 +158,12 @@ fun PlayerMenu(
+     val context = LocalContext.current
+     val database = LocalDatabase.current
+     val playerConnection = LocalPlayerConnection.current ?: return
++    val (dislikedIds) = rememberPreference(AutomixDislikesKey, defaultValue = emptySet())
+     val playerVolume = playerConnection.service.playerVolume.collectAsState()
+     val activityResultLauncher =
+         rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { }
+     val librarySong by database.song(mediaMetadata.id).collectAsState(initial = null)
++    val isDisliked = mediaMetadata.id in dislikedIds && librarySong?.song?.liked != true
+     val coroutineScope = rememberCoroutineScope()
+ 
+     val download by LocalDownloadUtil.current.getDownload(mediaMetadata.id)
+@@ -355,6 +358,21 @@ fun PlayerMenu(
+         item {
+             MusicMenuActionList(
+                 actions = listOf(
++                    NewAction(
++                        icon = {
++                            Icon(
++                                painter = painterResource(R.drawable.heart_broken),
++                                contentDescription = null,
++                                modifier = Modifier.size(28.dp),
++                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
++                            )
++                        },
++                        text = stringResource(if (isDisliked) R.string.automix_undo_dislike else R.string.automix_dislike),
++                        onClick = {
++                            playerConnection.service.setAutomixDislike(mediaMetadata.id, !isDisliked)
++                            onDismiss()
++                        },
++                    ),
+                     NewAction(
+                         icon = {
+                             Icon(
+diff --git a/app/src/main/kotlin/com/nikhil/yt/utils/AutomixFilter.kt b/app/src/main/kotlin/com/nikhil/yt/utils/AutomixFilter.kt
+index 0cda521..e577de0 100644
+--- a/app/src/main/kotlin/com/nikhil/yt/utils/AutomixFilter.kt
++++ b/app/src/main/kotlin/com/nikhil/yt/utils/AutomixFilter.kt
+@@ -6,19 +6,11 @@
+ 
+ package com.nikhil.yt.utils
+ 
+-/**
+- * Quality layer for the automix pool (the songs added to the end of the queue).
+- * YouTube decides which songs are related; this only cleans and reorders them:
+- *  1. drops songs already in the queue, including other versions of the same song
+- *  2. pushes recently played songs out (they only come back if too few fresh ones are left)
+- *  3. spreads artists so the same artist is not repeated back to back
+- * It never adds songs, and never changes YouTube's order except to spread artists.
+- * No Android classes here so it can be unit tested.
+- */
+ data class AutomixCandidate(
+     val id: String,
+     val title: String,
+     val artist: String?,
++    val album: String? = null,
+ )
+ 
+ data class AutomixBlocklist(
+@@ -26,6 +18,8 @@ data class AutomixBlocklist(
+     val queueKeys: Set<String> = emptySet(),
+     val historyIds: Set<String> = emptySet(),
+     val historyKeys: Set<String> = emptySet(),
++    val dislikedIds: Set<String> = emptySet(),
++    val likedIds: Set<String> = emptySet(),
+ )
+ 
+ object AutomixFilter {
+@@ -42,8 +36,76 @@ object AutomixFilter {
+     private val featTail = Regex("""\s(feat\.?|ft\.?|featuring)\s.*$""", RegexOption.IGNORE_CASE)
+     private val nonWord = Regex("""[^\p{L}\p{N}]+""")
+ 
++    private val arabicMarks = Regex("""[\u0610-\u061a\u0640\u064b-\u065f\u0670\u06d6-\u06ed]""")
++    private val alefs = Regex("[أإآٱ]")
++    private val recitationWords = setOf(
++        "قران", "القران", "قرانيه", "تلاوه", "تلاوات", "سوره", "المصحف",
++        "quran", "quraan", "koran", "surah", "surat", "sura", "surahs",
++    )
++    private val otherFormats = setOf(
++        "تفسير", "شرح", "درس", "خطبه", "انشوده", "اغنيه", "ريمكس", "remix",
++        "tafsir", "lecture", "podcast", "nasheed", "lyrics", "song",
++    )
++    // Only distinctive standalone names. Words like "الناس" can also be song titles.
++    private val chapterTitles = setOf(
++        "الفاتحه", "البقره", "ال عمران", "الكهف", "يس", "الاخلاص", "الفلق",
++        "al fatiha", "al fatihah", "al baqarah", "al baqara", "al kahf",
++    )
++    // Common chapter names that also occur in music need independent reciter evidence.
++    private val ambiguousChapters = setOf(
++        "الرحمن", "الملك", "النور", "مريم", "طه", "يوسف", "الناس", "النجم", "القمر",
++        "الواقعه", "الفجر", "الضحى", "النبا", "الدخان", "الفتح", "محمد", "الانسان",
++    )
++    private val reciterNames = setOf(
++        "الحصري", "المنشاوي", "العفاسي", "السديس", "الشريم", "الدوسري", "عبد الباسط", "عبدالباسط",
++    )
++    private val filler = setOf("the", "and", "with", "official", "audio", "video", "lyrics", "feat", "ft", "من", "في")
++
++    private val styles = listOf(
++        setOf("acoustic", "unplugged", "اكوستيك"),
++        setOf("instrumental", "piano", "بيانو"),
++        setOf("lofi", "chillhop"),
++        setOf("jazz", "جاز"),
++        setOf("rap", "hiphop", "راب"),
++        setOf("metal", "ميتال"),
++        setOf("مهرجان", "مهرجانات"),
++    )
++
++    private class Profile(candidate: AutomixCandidate) {
++        val artist = normalizeArtist(candidate.artist)
++        val album = normalize(candidate.album.orEmpty())
++        private val title = normalize(candidate.title)
++        private val titleWords = title.split(' ').toSet()
++        val terms = titleWords.filterTo(mutableSetOf()) { it.length > 1 && it !in filler && it !in recitationWords }
++        private val styleTags = (titleWords + album.split(' ')).let { words ->
++            styles.filter { style -> style.any { it in words } }
++        }
++        private val metadataWords = titleWords + album.split(' ') + artist.split(' ')
++        val recitation = metadataWords.none { it in otherFormats } && (
++            metadataWords.any { it in recitationWords } ||
++                title in chapterTitles ||
++                (title in ambiguousChapters && reciterNames.any { " $it " in " $artist " })
++        )
++
++        fun similarity(other: Profile): Int {
++            val artistScore = if (artist.isNotEmpty() && artist == other.artist) 35 else 0
++            val albumScore = if (album.isNotEmpty() && album == other.album) 45 else 0
++            val shared = terms.count { it in other.terms }
++            val titleScore = 24 * shared / (terms.size + other.terms.size - shared).coerceAtLeast(1)
++            val styleScore = if (styleTags.any { it in other.styleTags }) 28 else 0
++            return artistScore + albumScore + titleScore + styleScore
++        }
++    }
++
+     private fun normalize(text: String): String =
+-        text.lowercase().replace(nonWord, " ").trim()
++        text.lowercase()
++            .replace(arabicMarks, "")
++            .replace(alefs, "ا")
++            .replace('ة', 'ه')
++            .replace("qur’an", "quran")
++            .replace("qur'an", "quran")
++            .replace(nonWord, " ")
++            .trim()
+ 
+     fun normalizeTitle(title: String): String {
+         val stripped =
+@@ -66,17 +128,34 @@ object AutomixFilter {
+         blocklist: AutomixBlocklist,
+         maxPerArtist: Int = MAX_PER_ARTIST,
+         maxConsecutive: Int = MAX_CONSECUTIVE_SAME_ARTIST,
++        seed: AutomixCandidate? = null,
+     ): List<String> {
+         val seenKeys = HashSet<String>()
+         val seenIds = HashSet<String>()
+         val fresh = ArrayList<AutomixCandidate>()
+         val replayed = ArrayList<AutomixCandidate>()
+ 
+-        for (candidate in candidates) {
+-            if (candidate.id in blocklist.queueIds || !seenIds.add(candidate.id)) continue
++        val reference = seed?.let(::Profile)
++        val seedKey = seed?.let { songKey(it.title, it.artist) }
++        val scores = HashMap<String, Int>()
++        // Feedback applies to this recording only. A renewed like overrides its saved dislike.
++        val excludedIds = blocklist.dislikedIds - blocklist.likedIds
++        val availableCandidates = candidates.filterNot { it.id in excludedIds }
++        // Restrict a recitation seed when the provider supplies recognizable recitations.
++        // Otherwise retain provider candidates, whose metadata may lack recitation markers.
++        val hasRecognizedRecitation =
++            reference?.recitation == true && availableCandidates.any { Profile(it).recitation }
++        for ((index, candidate) in availableCandidates.withIndex()) {
++            if (candidate.id == seed?.id || candidate.id in blocklist.queueIds || !seenIds.add(candidate.id)) continue
+             val key = songKey(candidate.title, candidate.artist)
+-            if (key in blocklist.queueKeys) continue
+-            if (!seenKeys.add(key)) continue
++            if (key == seedKey || key in blocklist.queueKeys || key in seenKeys) continue
++            val profile = reference?.let { Profile(candidate) }
++            if (hasRecognizedRecitation && profile?.recitation != true) continue
++            val similarity = if (reference != null && profile != null) reference.similarity(profile) else 0
++            // Reward this recording without transferring feedback to its artist or genre.
++            val likeBonus = if (candidate.id in blocklist.likedIds) 32 else 0
++            scores[candidate.id] = similarity + likeBonus + (12 - index).coerceAtLeast(0)
++            seenKeys.add(key)
+             if (candidate.id in blocklist.historyIds || key in blocklist.historyKeys) {
+                 replayed.add(candidate)
+             } else {
+@@ -84,6 +163,11 @@ object AutomixFilter {
+             }
+         }
+ 
++        if (reference != null || blocklist.likedIds.isNotEmpty()) {
++            fresh.sortByDescending { scores[it.id] }
++            replayed.sortByDescending { scores[it.id] }
++        }
++        // Prefer fresh results, then restore recent plays only when the pool is small.
+         val result = spreadArtists(fresh, maxPerArtist, maxConsecutive)
+         if (result.size < MIN_FRESH_BEFORE_REPLAY) {
+             result += spreadArtists(replayed, maxPerArtist, maxConsecutive, result)
+@@ -98,16 +182,15 @@ object AutomixFilter {
+         already: List<AutomixCandidate> = emptyList(),
+     ): MutableList<AutomixCandidate> {
+         val output = ArrayList<AutomixCandidate>(items.size)
+-        val counts = HashMap<String, Int>()
++        val artists = (already + items).associate { it.id to normalizeArtist(it.artist) }
++        fun artistOf(item: AutomixCandidate) = artists.getValue(item.id)
++        val counts = already.groupingBy(::artistOf).eachCount().toMutableMap()
+         val remaining = ArrayList(items)
+-
+-        fun artistOf(c: AutomixCandidate) = normalizeArtist(c.artist)
++        val recent = ArrayDeque(already.takeLast(maxConsecutive).map(::artistOf))
+ 
+         fun repeatsRecent(c: AutomixCandidate): Boolean {
+             val artist = artistOf(c)
+-            if (artist.isEmpty()) return false
+-            val recent = (already + output).takeLast(maxConsecutive)
+-            return recent.size == maxConsecutive && recent.all { artistOf(it) == artist }
++            return artist.isNotEmpty() && recent.size == maxConsecutive && recent.all { it == artist }
+         }
+ 
+         while (remaining.isNotEmpty()) {
+@@ -119,6 +202,8 @@ object AutomixFilter {
+             remaining.remove(pick)
+             output.add(pick)
+             val artist = artistOf(pick)
++            recent.addLast(artist)
++            if (recent.size > maxConsecutive) recent.removeFirst()
+             if (artist.isNotEmpty()) counts[artist] = (counts[artist] ?: 0) + 1
+         }
+         return output
+diff --git a/app/src/main/res/drawable/heart_broken.xml b/app/src/main/res/drawable/heart_broken.xml
+new file mode 100644
+index 0000000..9542277
+--- /dev/null
++++ b/app/src/main/res/drawable/heart_broken.xml
+@@ -0,0 +1,9 @@
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <path
++        android:fillColor="#FFFFFFFF"
++        android:pathData="M12,21l-1.45,-1.32C5.4,15 2,11.92 2,8.15 2,5.16 4.36,3 7.25,3c1.55,0 3.03,0.7 4.07,1.82L9.76,9.5h3.09l-1.15,5.38 4.32,-7.38h-3.48l1.17,-3.5A5.76,5.76 0,0 1,16.75 3C19.64,3 22,5.16 22,8.15c0,3.77 -3.4,6.85 -8.55,11.54Z" />
++</vector>
+diff --git a/app/src/main/res/values-ar/velune_strings.xml b/app/src/main/res/values-ar/velune_strings.xml
+index e42949e..1a8925d 100644
+--- a/app/src/main/res/values-ar/velune_strings.xml
++++ b/app/src/main/res/values-ar/velune_strings.xml
+@@ -1,5 +1,7 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <resources>
++    <string name="automix_dislike">مش مهتم</string>
++    <string name="automix_undo_dislike">إلغاء «مش مهتم»</string>
+     <string name="explore">تصفح</string>
+     <string name="local_history">على الجهاز</string>
+     <string name="remote_history">عن بعد</string>
+diff --git a/app/src/main/res/values/velune_strings.xml b/app/src/main/res/values/velune_strings.xml
+index cebf0ed..db261e8 100644
+--- a/app/src/main/res/values/velune_strings.xml
++++ b/app/src/main/res/values/velune_strings.xml
+@@ -1,5 +1,7 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <resources>
++    <string name="automix_dislike">Not interested</string>
++    <string name="automix_undo_dislike">Undo not interested</string>
+     <string name="explore">Explore</string>
+     <string name="local_history">Local</string>
+     <string name="remote_history">Remote</string>
+diff --git a/app/src/test/kotlin/com/nikhil/yt/utils/AutomixFilterTest.kt b/app/src/test/kotlin/com/nikhil/yt/utils/AutomixFilterTest.kt
+index d719fa0..e61e459 100644
+--- a/app/src/test/kotlin/com/nikhil/yt/utils/AutomixFilterTest.kt
++++ b/app/src/test/kotlin/com/nikhil/yt/utils/AutomixFilterTest.kt
+@@ -75,4 +75,76 @@ class AutomixFilterTest {
+             )
+         assertEquals(listOf("1", "2"), result)
+     }
++
++    @Test fun dislikeOnlyExcludesTheSelectedRecording() {
++        val seed = c("seed", "Intro Acoustic", "A")
++        val disliked = c("disliked", "Session Acoustic", "A")
++        val anotherRecording = c("live", "Session Acoustic (Live)", "A")
++        val sameArtist = c("artist", "Morning Acoustic", "A")
++        val sameStyle = c("style", "Night Unplugged", "B")
++        val pool = listOf(disliked, anotherRecording, sameArtist, sameStyle)
++        val blocks = AutomixBlocklist(historyIds = setOf(disliked.id), dislikedIds = setOf(disliked.id))
++        val expected = AutomixFilter.refine(pool.drop(1), blocks, seed = seed)
++
++        assertEquals(setOf("live", "artist", "style"), expected.toSet())
++        assertEquals(expected, AutomixFilter.refine(pool, blocks, seed = seed))
++        assertTrue("disliked" in AutomixFilter.refine(pool, AutomixBlocklist(), seed = seed))
++    }
++
++    @Test fun renewedLikeOverridesDislikeAndRaisesTheRecordingScore() {
++        val seed = c("seed", "Intro", "A")
++        val neutral = c("neutral", "Morning", "B")
++        val likedAgain = c("returned", "Night", "C")
++        val pool = listOf(neutral, likedAgain)
++        val disliked = AutomixBlocklist(dislikedIds = setOf(likedAgain.id))
++
++        assertEquals(listOf(neutral.id), AutomixFilter.refine(pool, disliked, seed = seed))
++        assertEquals(
++            listOf(likedAgain.id, neutral.id),
++            AutomixFilter.refine(pool, disliked.copy(likedIds = setOf(likedAgain.id)), seed = seed),
++        )
++    }
++
++    @Test fun recitationSeedRanksReciterAndRejectsSongsAndLectures() {
++        val seed = c("seed", "سُـورَةُ الْكَهْفِ", "الحصري")
++        val pool = listOf(
++            c("song", "ليلة", "الحصري"),
++            c("lecture", "تفسير سورة الكهف", "واعظ"),
++            c("other", "Surah Maryam", "Another reciter"),
++            c("same", "البقرة", "الحصري"),
++            seed.copy(id = "copy"),
++        )
++        assertEquals(listOf("same", "other"), AutomixFilter.refine(pool, AutomixBlocklist(), seed = seed))
++    }
++
++    @Test fun recitationSeedFallsBackWhenProviderHasNoRecognizableRecitations() {
++        val seed = c("seed", "سورة الكهف", "الحصري")
++        val pool = listOf(c("one", "Morning", "Artist A"), c("two", "Night", "Artist B"))
++
++        assertEquals(listOf("one", "two"), AutomixFilter.refine(pool, AutomixBlocklist(), seed = seed))
++    }
++
++    @Test fun ambiguousChapterNeedsReciterEvidence() {
++        val pool = listOf(c("song", "حبيبي", "مطرب"), c("recitation", "سورة الفجر", "قارئ"))
++        val title = c("seed", "مريم", "محمد صديق المنشاوي")
++        assertEquals(listOf("recitation"), AutomixFilter.refine(pool, AutomixBlocklist(), seed = title))
++        assertEquals(listOf("song", "recitation"), AutomixFilter.refine(pool, AutomixBlocklist(), seed = title.copy(artist = "مطرب")))
++    }
++
++    @Test fun albumCanIdentifyRecitationAndFallsBackWhenPoolHasNoRecitationMarker() {
++        val seed = c("seed", "001", null).copy(album = "The Holy Qur’an")
++        val song = c("song", "تملي معاك", "عمرو دياب")
++        assertEquals(listOf("song"), AutomixFilter.refine(listOf(song), AutomixBlocklist(), seed = seed))
++        val chapter = c("next", "002", null).copy(album = "القرآن الكريم")
++        assertEquals(listOf("next"), AutomixFilter.refine(listOf(song, chapter), AutomixBlocklist(), seed = seed))
++    }
++
++    @Test fun musicUsesAlbumArtistAndStyleWithProviderOrderForTies() {
++        val seed = c("s", "Morning (Acoustic)", "A").copy(album = "Sessions")
++        val pool = listOf(
++            c("x", "First", null), c("y", "Second", null), c("style", "Night (Unplugged)", "B"),
++            c("artist", "Another", "A"), c("album", "Last", "A").copy(album = "Sessions"),
++        )
++        assertEquals(listOf("album", "artist", "style", "x", "y"), AutomixFilter.refine(pool, AutomixBlocklist(), seed = seed))
++    }
+ }
+diff --git a/desktop/CMakeLists.txt b/desktop/CMakeLists.txt
+index c066100..0f655ea 100644
+--- a/desktop/CMakeLists.txt
++++ b/desktop/CMakeLists.txt
+@@ -40,6 +40,9 @@ option(VELUNE_DOWNLOAD_TESTS "Build downloads and Android MP3 compatibility test
+ if(VELUNE_DOWNLOAD_TESTS)
+  find_package(Qt6 REQUIRED COMPONENTS Test)
+  enable_testing()
++ qt_add_executable(velune-connect-tests tests/ConnectHandoverTests.cpp)
++ target_link_libraries(velune-connect-tests PRIVATE velune_core Qt6::Test)
++ add_test(NAME connect-handover COMMAND velune-connect-tests)
+  qt_add_executable(velune-download-tests tests/DownloadFeatureTests.cpp)
+  target_link_libraries(velune-download-tests PRIVATE velune_core Qt6::Test)
+  add_test(NAME downloads COMMAND velune-download-tests)
+diff --git a/desktop/README.md b/desktop/README.md
+index 479b9e3..dab70bf 100644
+--- a/desktop/README.md
++++ b/desktop/README.md
+@@ -12,7 +12,19 @@ Desktop playback remembers the current queue, selected song and position in `las
+ 
+ Choose **Settings → Storage → Choose folder**, then **Download MP3** from a song menu. The first download opens Storage settings if no folder is configured. Collections have **Download all**. The Downloads page shows queued jobs, progress, cancel/retry actions and saved songs, with **Scan folder** to refresh files added externally. Folder selection, changing location and opening the folder are in Settings. Changing the folder selects a new destination; it does not move or delete existing music.
+ 
+-Settings now has searchable Account, Appearance, Player & audio, Content, Storage, Privacy and About sections. See the [Android settings comparison](reports/settings-parity-2026-11-24.md) for implemented behavior and remaining work. Listening/search history controls operate on Velune's local history; deleting listening history also keeps deletion markers for Connect merges.
++Settings has vertically stacked Account, Appearance, Crossfade, Content, Storage, Cache, Backup & restore, Privacy and About sections. See the [Android settings comparison](reports/settings-parity-2026-11-24.md) for implemented behavior and remaining work. Listening/search history controls operate on Velune's local history; deleting listening history also keeps deletion markers for Connect merges.
++
++## Crossfade, cache and backups
++
++**Settings → Crossfade** blends automatic local queue transitions for 2–12 seconds (Off by default). Velune prepares the next source paused and uses two libmpv helpers with complementary volume ramps. Pausing, seeking, stopping or handing playback to another device stops the retiring source. Repeat-one, end-of-song sleep timers and Connect renderer sessions use normal transitions. If the next source cannot be prepared, the current song continues and the normal end-of-song path remains available. Network sources keep separate relays alive through the overlap. `VELUNE_AUDIO_OUTPUT=null` runs the native helper without speaker output for decoder integration tests.
++
++The previous Remember last playback, mute-to-pause, automatic liked-song downloads, default playback speed and sleep-timer controls were removed from Settings. Last-playback recovery remains automatic. Retired preference values no longer enable hidden mute/download policies.
++
++**Settings → Cache** shows audio, artwork/lyrics and complete conversion-source usage. Audio and artwork limits persist in `storage.json`; oldest completed cache files are trimmed when playback and transfers are idle. Active audio, downloads and Connect transfers prevent trimming. Clear actions ask for confirmation and stop local playback before clearing. Only app-owned cache filenames in the data directory are removed; user MP3s and imported music are retained. Artwork embedded in MP3s remains available for rebuilding derived covers. Conversion sources retained after failed MP3 conversion have a separate clear action.
++
++**Settings → Backup & restore** uses a versioned `.velune.json` file containing library metadata/playlists/history, catalog preferences, search settings/history, playback checkpoint and cache limits. Music bytes, absolute media paths, download location, account credentials and Connect certificates are excluded. Keep the downloads folder separately and select it on another computer to restore its MP3 index. The file picker uses the operating system dialog.
++
++Restoring previews the backup and asks for confirmation. It waits for downloads/device transfers to finish, stages validated JSON, exits the app, saves a pre-restore snapshot and replaces the supported files with atomic writes before restarting. The installation's identity is preserved. If interrupted during replacement, the next launch rolls back from `.restore-journal.json` before loading the library. Pre-restore metadata remains in a private `restore-<uuid>` directory in the data folder. Keep that directory if an error is reported. Archives with unsupported versions, paths or invalid section types are rejected. Backup/restore currently has a 32 MiB metadata limit; it does not back up MP3 bytes.
+ 
+ Saved files are standard MP3s with title, artist, album and optional embedded artwork. Conversion matches Android's `libmp3lame -q:a 2` and ID3v2.3 settings. The identity is Android's exact `FieldKey.CUSTOM1` mapping: a `COMM` frame with description `Songs-DB_Custom1` and value `velune:<11-character-video-id>`. Recovery reads that tag, not the filename or an installation-specific database. Select the same folder after reinstalling, or select its new location after moving the files to another drive/OS. Recognized files appear as downloaded and play locally; no duplicate request is made. Android-tagged MP3s are recognized too. Windows storage paths use Qt APIs and portable filenames; a Windows application build is still separate work and has not been tested here.
+ 
+diff --git a/desktop/qml/SettingsPage.qml b/desktop/qml/SettingsPage.qml
+index b8c084b..f2775b1 100644
+--- a/desktop/qml/SettingsPage.qml
++++ b/desktop/qml/SettingsPage.qml
+@@ -261,7 +261,7 @@ ScrollView {
+                 onSelected: value => backend.action("cacheLimits", {"audioMiB": value, "imageMiB": settings.cache.imageMiB || 256})
+             }
+             SettingsChoice {
+-                text: "Artwork cache limit"
++                text: "Artwork & lyrics cache limit"
+                 choices: ["16 MB", "64 MB", "128 MB", "256 MB", "512 MB", "1 GB"]
+                 values: [16, 64, 128, 256, 512, 1024]
+                 value: settings.cache.imageMiB || 256
+@@ -272,7 +272,7 @@ ScrollView {
+                 spacing: 8
+                 ActionButton { text: "Refresh usage"; onClicked: backend.action("cacheRefresh") }
+                 ActionButton { text: "Clear audio cache…"; onClicked: { cacheConfirm.kind = "audio"; cacheConfirm.open(); } }
+-                ActionButton { text: "Clear artwork cache…"; onClicked: { cacheConfirm.kind = "images"; cacheConfirm.open(); } }
++                ActionButton { text: "Clear artwork & lyrics…"; onClicked: { cacheConfirm.kind = "images"; cacheConfirm.open(); } }
+                 ActionButton { text: "Clear conversion cache…"; onClicked: { cacheConfirm.kind = "temporary"; cacheConfirm.open(); } }
+             }
+         }
+@@ -347,7 +347,7 @@ ScrollView {
+         implicitWidth: 470
+         width: Math.min(implicitWidth, parent.width - 60)
+         modal: true
+-        title: "Clear " + (kind === "temporary" ? "conversion" : kind === "images" ? "artwork" : "audio") + " cache?"
++        title: "Clear " + (kind === "temporary" ? "conversion" : kind === "images" ? "artwork & lyrics" : "audio") + " cache?"
+         standardButtons: Dialog.Cancel | Dialog.Ok
+         Label {
+             width: parent.width
+diff --git a/desktop/reports/handover-parity-2026-11-25.md b/desktop/reports/handover-parity-2026-11-25.md
+new file mode 100644
+index 0000000..07b008f
+--- /dev/null
++++ b/desktop/reports/handover-parity-2026-11-25.md
+@@ -0,0 +1,60 @@
++# Desktop handover review — 2026-11-25
++
++## Result and scope
++
++Reviewed Desktop against Android's shared phone/TV protocol-4 implementation, especially `HandoverController.kt`, `HandoverProtocol.kt`, and the approved disconnection policy in `docs/VELUNE_CONNECT.md`. Phone-to-TV success was reported by the user; it was not independently reproduced in this task.
++
++Desktop's normal transfer, return transfer, paused transfer, source-release fencing, failure/retry and complete peer-audio transfer passed local integration tests after the fixes below. This is **not a certification of complete phone/TV/Desktop parity**. The integration tests connect two actual Desktop protocol stacks over loopback TLS with isolated identities/libraries and fake audio engines; they do not run Android, mDNS discovery, or physical audio output.
++
++## Changes
++
++- `desktop/src/services/MusicServiceConnect.cpp`: accept Android's `order` command, retaining `shuffleOrder` as an alias. Previously Android's command reached the unsupported-command branch.
++- Same file: reuse readable local audio or a validated completed Connect cache before requesting peer audio. Previously the existence of a connected media provider bypassed these local copies.
++- `desktop/tests/ConnectHandoverTests.cpp`: six integration scenarios using the production TLS transport, coordinator, client, session handling and MusicService. Authentication restoration is excluded from the isolated fixture.
++- `desktop/CMakeLists.txt`: register the `connect-handover` test under the existing `VELUNE_DOWNLOAD_TESTS` option.
++
++The pre-existing uncommitted changes were preserved. Android sources, installed builds and personal application data were not changed.
++
++## Verified cases
++
++1. Transfer and return transfer preserve queue/index, position, speed, repeat, shuffle order and end-of-song timer. The test sends Android's exact `order` command and checks the subsequent Next selection.
++2. Destination stays paused until the current audio generation confirms release; an acknowledgement from an obsolete generation cannot activate it.
++3. Audio absent at the destination is transferred through the real peer-media protocol before activation, and remains available after the controller disconnects.
++4. Release timeout leaves both engines paused; a late acknowledgement cannot commit the aborted transfer. Explicit resume and retry succeed.
++5. A paused source transfers paused at its saved position. After explicit resume, disconnecting its controller does not stop the independently rendering Desktop coordinator.
++6. Destination preparation failure does not release the source; correcting the failure and retrying succeeds.
++
++## Remaining differences found by source review
++
++These were not covered by the successful normal-transfer cases and remain open:
++
++- When Desktop is a client and its coordinator disappears, `ConnectClient::chooseThisComputer()` calls `detach()`. `MusicService::updateRoute()` then restores the pre-connection `localCheckpoint`, rather than the most recent remote queue/checkpoint. Android's explicit local fallback retains the remote checkpoint. Desktop's remote mirror also does not explicitly receive a paused state from `ConnectClient::fail()`.
++- Desktop queue editing removes `order` and rebuilds natural order while retaining the shuffle flag; Android edits its Media3 queue and shuffle order. Preservation of a custom shuffle permutation during insert/remove/move is not established.
++- Android coordinator identity frames do not advertise `mediaVersion`/`assetVersion`, while Desktop's client reads these capabilities from identity frames. Desktop-to-TV playback can provide media to the TV via the client's connect frame, but TV-to-Desktop cached-media provisioning cannot be assumed from protocol version alone.
++
++Thus normal-transfer checks passed, but full equivalence, especially coordinator loss/recovery and all queue-edit combinations, remains unproven and has identified gaps.
++
++## Validation
++
++- `bash desktop/scripts/build-linux.sh`: passed; no install performed.
++- `ctest --test-dir desktop/build-qml -R connect-handover --output-on-failure --repeat until-fail:3`: passed all three runs (six scenarios per run).
++- Other five CTest suites: downloads, playback-resume, storage, crossfade and settings-ui all passed with the existing packaged runtime paths below. Crossfade includes a native libmpv decoder test with null audio output; this is not a native end-to-end handover test.
++- `git diff --check`: passed.
++- `adb devices -l`: no attached devices.
++
++The first broad CTest invocation failed because FFmpeg and QML runtime modules were not on the test environment's paths. They were available in the existing package; no dependencies were installed. The protocol test also initially sent commands before the client received the ownership commit; its synchronization now waits for that authoritative state.
++
++Run from the repository root:
++
++```sh
++cmake -S desktop -B desktop/build-qml -DVELUNE_DOWNLOAD_TESTS=ON
++bash desktop/scripts/build-linux.sh
++ctest --test-dir desktop/build-qml -R connect-handover --output-on-failure
++
++env PATH="$PWD/desktop/dist/linux-qml/tools:$PATH" \
++    LD_LIBRARY_PATH="$PWD/desktop/build-qml/native/lib" \
++    QML2_IMPORT_PATH="$PWD/desktop/dist/linux-qml/qml" \
++    ctest --test-dir desktop/build-qml -E connect-handover --output-on-failure
++```
++
++Next work: cover coordinator loss/explicit local fallback with a regression test and align it with Android's retained remote checkpoint. Then validate phone ↔ Desktop (phone initiates) and Desktop ↔ TV (Desktop initiates) on the same LAN with actual discovery, speakers, downloaded and network-only tracks, interrupted Wi-Fi and retry. Windows remains outside the verified Linux build.
+diff --git a/desktop/reports/settings-parity-2026-11-24.md b/desktop/reports/settings-parity-2026-11-24.md
+index 77578b9..572ad4d 100644
+--- a/desktop/reports/settings-parity-2026-11-24.md
++++ b/desktop/reports/settings-parity-2026-11-24.md
+@@ -7,22 +7,22 @@ The desktop settings screen follows Android's Appearance, Player & audio, Conten
+ | Category | Desktop behavior |
+ | --- | --- |
+ | Appearance | Choose startup page and library list/grid; use system font; hide player artwork; change plain lyrics font size and line spacing. Changes apply immediately except startup-page choice, which applies on the next launch. |
+-| Player & audio | Enable/disable last playback recovery; choose a default speed for new songs; pause local playback at zero app volume; automatically download newly liked songs after a folder is configured; use the existing sleep timer. |
++| Crossfade | Automatic local queue transitions blend for 2–12 seconds using a prepared second audio helper and separate relays. Off by default; Connect sessions and repeat-one retain normal transitions. |
+ | Content | Retain explicit/video filters, authenticated search, content language and country; expose the existing Top songs playlist limit. These language controls affect content, not interface translation. |
+ | Storage | Downloads folder selection/change, open folder, scan/restore and count/size. The folder chooser is available only here and uses the system picker. A first download with no folder selected navigates to Storage and retains the requested songs until a folder is chosen or the picker is cancelled. Changing folders preserves existing files. |
++| Cache | Real audio/artwork/lyrics/conversion-source byte counts, configurable limits, idle trimming and confirmed clearing. MP3s are excluded; active playback and transfers are protected. |
++| Backup & restore | Validated versioned JSON backup; preview/confirmation; pre-restore snapshot and recovery journal; restart after restore. Credentials, certificates and music bytes are excluded. |
+ | Privacy | Pause/clear local listening history, pause/clear search history. Clear actions ask for confirmation. Listening deletion creates Connect tombstones so older library snapshots cannot restore the deleted entries. Songs and MP3s are retained. |
+ | Account / About | Google login/logout, library refresh, imports, Connect device navigation and application version. |
+ 
+-Preferences persist in `catalog.json` alongside existing library preferences. Content/search settings remain in `search.json`, download location in `downloads.json`. Disabling playback recovery deletes its checkpoint and prevents further saves; enabling it again resumes checkpointing. The library listens to actual playback events to collect listening time, excluding remote playback on another device. Pausing history drops subsequent listening time until recording is enabled again.
++Preferences persist in `catalog.json` alongside existing library preferences. Content/search settings remain in `search.json`, download location in `downloads.json`, cache limits in `storage.json`. Last-playback recovery is automatic. The Remember playback, mute-to-pause, automatic liked-song downloads, default speed and sleep timer settings were removed at the user's request. The library listens to actual playback events to collect listening time, excluding remote playback on another device. Pausing history drops subsequent listening time until recording is enabled again.
+ 
+ ## Remaining Android settings and priority
+ 
+ | Priority | Android setting | Work needed on desktop |
+ | --- | --- | --- |
+ | High | Audio quality, streaming client and metered-network behavior | Carry quality/client choices consistently through native resolution, helper fallback, prefetch and downloads; define desktop metered detection. Current desktop selection is fixed. |
+-| High | Equalizer, normalization, skip silence and crossfade | Implement and test native audio processing/control first. Crossfade needs overlapping audio sources. |
+-| High | Cache sizes and safe cache clearing | Coordinate cache ownership, active playback, Connect transfers and queued conversions; expose real byte counts and enforce configurable limits. Downloads are user-owned files and must not be treated as cache. |
+-| High | Backup and restore | Define a versioned desktop backup, validate before importing and preserve account/session secrets appropriately. |
++| High | Equalizer, normalization and skip silence | Implement and test native audio processing/control first. Crossfade is now implemented separately. |
+ | Medium | Automatic skip on playback errors and seek increment | Add bounded skip rules, avoid retry loops and make keyboard/player seek behavior consistent. |
+ | Medium | Themes, dynamic color, palette/background customization | Replace hardcoded colors with a theme system. Dark/light/system modes must style all screens and dialogs coherently. |
+ | Medium | Interface language | Add QML translation catalogs and runtime locale handling. Content language is already supported separately. |
+@@ -37,7 +37,9 @@ Preferences persist in `catalog.json` alongside existing library preferences. Co
+ ## Validation
+ 
+ - Existing download/Android tag compatibility tests.
+-- Playback tests: persistence across service restarts, recovery disabled/re-enabled, new-song speed, mute-to-pause and latest-position recovery.
++- Playback tests: persistence across service restarts and latest-position recovery.
++- Crossfade tests: complementary volumes, outgoing-source cleanup, pause/release and automatic queue advancement; native libmpv decoder transitions with null audio output.
++- Storage tests: limit enforcement, busy protection, MP3 preservation, symlink exclusion, backup round-trip and interrupted-restore recovery.
+ - Privacy tests: paused recording, resumption and clearing history without resurrection from an older Connect snapshot.
+ - QML tests: settings load; search and categories; folder selection lives in Settings; first-download routing preserves the batch; saved startup page.
+ - A rendered settings window is inspected using the Qt UI test renderer. These checks do not imply Windows or live third-party integration validation.
+diff --git a/desktop/src/DesktopController.cpp b/desktop/src/DesktopController.cpp
+index 58b467c..b756c9e 100644
+--- a/desktop/src/DesktopController.cpp
++++ b/desktop/src/DesktopController.cpp
+@@ -8,7 +8,7 @@
+ namespace velune {
+ DesktopController::DesktopController(Library *l, MusicService *m, ConnectClient *c, Discovery *d, QObject *p)
+     : QObject(p), library(l), music(m), connectClient(c), discovery(d) {
+-    backup = new BackupService(l->directory(),this);
++    backup = new BackupService(l->directory(), this);
+     auto update = [this] { refresh(); };
+     connect(l, &Library::changed, this, update);
+     connect(l, &Library::error, this, &DesktopController::notification);
+@@ -27,13 +27,15 @@ DesktopController::DesktopController(Library *l, MusicService *m, ConnectClient
+     });
+     connect(m, &MusicService::message, this, &DesktopController::notification);
+     connect(m->downloads(), &DownloadService::changed, this, update);
+-    connect(m->cacheStorage(), &CacheStorage::changed,this,update);
+-    connect(backup,&BackupService::message,this,&DesktopController::notification);
+-    connect(backup,&BackupService::previewReady,this,[this] {
+-        view["restorePreview"]=backup->preview();
+-        emit changed(); emit restorePreviewReady();
++    connect(m->cacheStorage(), &CacheStorage::changed, this, update);
++    connect(backup, &BackupService::message, this, &DesktopController::notification);
++    connect(backup, &BackupService::previewReady, this, [this] {
++        view["restorePreview"] = backup->preview();
++        emit changed();
++        emit restorePreviewReady();
+     });
+-    connect(m->downloads(), &DownloadService::folderRequired, this, &DesktopController::downloadFolderRequired);
++    connect(m->downloads(), &DownloadService::folderRequired, this,
++            &DesktopController::downloadFolderRequired);
+     connect(c, &ConnectClient::error, this, &DesktopController::notification);
+     connect(c, &ConnectClient::statusChanged, this, [this](QString text) {
+         view["connection"] = text;
+@@ -89,7 +91,8 @@ DesktopController::DesktopController(Library *l, MusicService *m, ConnectClient
+ QString DesktopController::artwork(QVariantMap map) const {
+     auto id = map["id"].toString();
+     const auto downloadedCover = music->downloads()->cover(id);
+-    if (!downloadedCover.isEmpty()) return QUrl::fromLocalFile(downloadedCover).toString();
++    if (!downloadedCover.isEmpty())
++        return QUrl::fromLocalFile(downloadedCover).toString();
+     auto local = music->connectedCover(id);
+     if (!local.isEmpty())
+         return QUrl::fromLocalFile(local).toString();
+@@ -223,23 +226,30 @@ void DesktopController::action(QString name, QVariantMap args) {
+         music->downloads()->scan();
+     else if (name == "download") {
+         auto items = a["items"].toArray();
+-        if (items.isEmpty() && !item.isEmpty()) items.append(item);
++        if (items.isEmpty() && !item.isEmpty())
++            items.append(item);
+         music->downloads()->enqueue(tracks(items));
+-    } else if (name == "cacheRefresh") music->cacheStorage()->refresh();
++    } else if (name == "cacheRefresh")
++        music->cacheStorage()->refresh();
+     else if (name == "cacheLimits")
+-        music->cacheStorage()->setLimits(a["audioMiB"].toInt(),a["imageMiB"].toInt());
+-    else if (name == "cacheClear") music->clearCache(a["kind"].toString());
++        music->cacheStorage()->setLimits(a["audioMiB"].toInt(), a["imageMiB"].toInt());
++    else if (name == "cacheClear")
++        music->clearCache(a["kind"].toString());
+     else if (name == "backupExport") {
+         const QUrl url(a["url"].toString());
+         music->checkpoint();
+-        if(url.isLocalFile() && library->checkpoint()) backup->exportTo(url.toLocalFile());
++        if (url.isLocalFile() && library->checkpoint())
++            backup->exportTo(url.toLocalFile());
+     } else if (name == "backupInspect") {
+         const QUrl url(a["url"].toString());
+-        if(url.isLocalFile()) backup->inspect(url.toLocalFile());
++        if (url.isLocalFile())
++            backup->inspect(url.toLocalFile());
+     } else if (name == "backupRestore") {
+-        if(!music->canRestoreBackup()) {
+-            emit notification("Finish or cancel downloads and disconnect active device transfers before restoring.");
+-        } else if(backup->stageRestore()) QCoreApplication::exit(42);
++        if (!music->canRestoreBackup()) {
++            emit notification(
++                "Finish or cancel downloads and disconnect active device transfers before restoring.");
++        } else if (backup->stageRestore())
++            QCoreApplication::exit(42);
+     } else if (name == "downloadCancel")
+         music->downloads()->cancel(a["id"].toString());
+     else if (name == "refresh")
+diff --git a/desktop/src/DesktopController.h b/desktop/src/DesktopController.h
+index 4682090..2a89a57 100644
+--- a/desktop/src/DesktopController.h
++++ b/desktop/src/DesktopController.h
+@@ -1,7 +1,7 @@
+ #pragma once
++#include "services/BackupService.h"
+ #include "services/Discovery.h"
+ #include "services/MusicService.h"
+-#include "services/BackupService.h"
+ #include <QVariantMap>
+ namespace velune {
+ class DesktopController : public QObject {
+diff --git a/desktop/src/services/BackupService.cpp b/desktop/src/services/BackupService.cpp
+index fdf448d..503024a 100644
+--- a/desktop/src/services/BackupService.cpp
++++ b/desktop/src/services/BackupService.cpp
+@@ -8,10 +8,25 @@
+ #include <QRegularExpression>
+ #include <QSaveFile>
+ #include <QUuid>
++#include <cmath>
+ namespace velune {
+ namespace {
+ constexpr qint64 MaxBackup = 32ll * 1024 * 1024;
+ const QStringList Names{"library.json", "catalog.json", "search.json", "last-playback.json", "storage.json"};
++QJsonObject defaultFile(const QString &name) {
++    if (name == "catalog.json")
++        return {{"preferences", QJsonObject{}},
++                {"remoteEntries", QJsonArray{}},
++                {"bookmarks", QJsonObject{}},
++                {"playlistTags", QJsonObject{}}};
++    if (name == "search.json")
++        return {{"settings", QJsonObject{}}, {"history", QJsonArray{}}};
++    if (name == "storage.json")
++        return {{"audioMiB", 1024}, {"imageMiB", 256}};
++    if (name == "last-playback.json")
++        return {{"schema", 1}, {"queue", QJsonArray{}}, {"index", -1}};
++    return {};
++}
+ bool write(QString path, QByteArray bytes) {
+     QSaveFile f(path);
+     return f.open(QIODevice::WriteOnly) && f.setPermissions(QFile::ReadOwner | QFile::WriteOwner) &&
+@@ -96,11 +111,62 @@ bool BackupService::validate(const QJsonObject &backup, QString *error) {
+         if (!catalog["preferences"].isObject() || !catalog["remoteEntries"].isArray() ||
+             !catalog["bookmarks"].isObject() || !catalog["playlistTags"].isObject())
+             return fail(error, "Invalid catalog settings in backup.");
++        const auto prefs = catalog["preferences"].toObject();
++        for (auto key : {"pauseListeningHistory", "systemFont", "hidePlayerArtwork", "showLiked",
++                         "showOffline", "showTop", "showCached"})
++            if (prefs.contains(key) && !prefs[key].isBool())
++                return fail(error, "Invalid preference value in backup.");
++        if (prefs.contains("defaultPage") &&
++            !QStringList{"Home", "Search", "Explore", "Library", "Downloads"}.contains(
++                prefs["defaultPage"].toString()))
++            return fail(error, "Invalid startup page in backup.");
++        if (prefs.contains("crossfadeSeconds") &&
++            (!prefs["crossfadeSeconds"].isDouble() || prefs["crossfadeSeconds"].toDouble() < 0 ||
++             prefs["crossfadeSeconds"].toDouble() > 12))
++            return fail(error, "Invalid crossfade duration in backup.");
+     }
+     if (files.contains("search.json")) {
+         auto search = files["search.json"].toObject();
+         if (!search["settings"].isObject() || !search["history"].isArray())
+             return fail(error, "Invalid search settings in backup.");
++        const auto prefs = search["settings"].toObject();
++        for (auto key : {"hideExplicit", "hideVideos", "pauseHistory", "useLogin"})
++            if (prefs.contains(key) && !prefs[key].isBool())
++                return fail(error, "Invalid content setting in backup.");
++        if (prefs.contains("language") && !QRegularExpression("^[a-z]{2,3}(-[A-Za-z]{2,4})?$")
++                                               .match(prefs["language"].toString())
++                                               .hasMatch())
++            return fail(error, "Invalid content language in backup.");
++        if (prefs.contains("country") &&
++            !QRegularExpression("^[A-Z]{2}$").match(prefs["country"].toString()).hasMatch())
++            return fail(error, "Invalid content country in backup.");
++        for (auto query : search["history"].toArray())
++            if (!query.isString())
++                return fail(error, "Invalid search history in backup.");
++    }
++    if (files.contains("last-playback.json")) {
++        const auto state = files["last-playback.json"].toObject();
++        if (state["schema"].toInt() != 1 || !state["queue"].isArray() ||
++            state["queue"].toArray().size() > 20000)
++            return fail(error, "Invalid playback checkpoint in backup.");
++        for (auto track : state["queue"].toArray())
++            if (!validTrack(track))
++                return fail(error, "Invalid playback queue in backup.");
++        const auto index = state["index"].toInt(-1);
++        const auto count = state["queue"].toArray().size();
++        if (index < -1 || (count > 0 && (index < 0 || index >= count)))
++            return fail(error, "Invalid playback selection in backup.");
++        for (auto key : {"position", "duration"})
++            if (state.contains(key) &&
++                (!state[key].isDouble() || state[key].toDouble() < 0 || state[key].toDouble() > 9e12))
++                return fail(error, "Invalid playback time in backup.");
++    }
++    if (files.contains("storage.json")) {
++        const auto storage = files["storage.json"].toObject();
++        if (!storage["audioMiB"].isDouble() || storage["audioMiB"].toInt() < 128 ||
++            storage["audioMiB"].toInt() > 16384 || !storage["imageMiB"].isDouble() ||
++            storage["imageMiB"].toInt() < 16 || storage["imageMiB"].toInt() > 2048)
++            return fail(error, "Invalid cache limits in backup.");
+     }
+     // Archives have a fixed set of JSON sections, never executable content or file paths to extract.
+     return true;
+@@ -119,8 +185,11 @@ bool BackupService::exportTo(QString path) {
+             emit message("Cannot back up a linked app data file.");
+             return false;
+         }
+-        if (!QFileInfo::exists(root + '/' + name))
++        if (!QFileInfo::exists(root + '/' + name)) {
++            if (name != "library.json")
++                files[name] = defaultFile(name);
+             continue;
++        }
+         const auto object = read(root + '/' + name);
+         if (object.isEmpty()) {
+             emit message("Could not read an app data file. No backup was written.");
+@@ -198,6 +267,9 @@ bool BackupService::applyPending(const QString &directory, QString *error) {
+     if (!validate(archive, error))
+         return false;
+     auto files = archive["files"].toObject();
++    for (auto name : Names)
++        if (!files.contains(name))
++            files[name] = defaultFile(name);
+     auto library = files["library.json"].toObject();
+     // Connect identity and the local version counter belong to this installation.
+     const auto local = read(root + "/library.json");
+diff --git a/desktop/src/services/CacheStorage.cpp b/desktop/src/services/CacheStorage.cpp
+index f861aaf..5c43f46 100644
+--- a/desktop/src/services/CacheStorage.cpp
++++ b/desktop/src/services/CacheStorage.cpp
+@@ -1,4 +1,5 @@
+ #include "CacheStorage.h"
++#include <QDateTime>
+ #include <QDir>
+ #include <QFile>
+ #include <QFileInfo>
+@@ -6,6 +7,7 @@
+ #include <QMap>
+ #include <QRegularExpression>
+ #include <QSaveFile>
++#include <algorithm>
+ namespace velune {
+ namespace {
+ QMultiMap<QString, CacheStorage *> managers;
+@@ -26,7 +28,7 @@ QFileInfoList cacheFiles(const QString &root, const QString &kind) {
+     if (path.isEmpty())
+         return {};
+     QStringList filters = kind == "audio"    ? QStringList{"*.audio"}
+-                          : kind == "images" ? QStringList{"*.cover"}
++                          : kind == "images" ? QStringList{"*.cover", "*.lyrics"}
+                                              : QStringList{"*.source"};
+     auto files = QDir(path).entryInfoList(filters, QDir::Files | QDir::NoSymLinks, QDir::Time);
+     QFileInfoList result;
+@@ -34,6 +36,15 @@ QFileInfoList cacheFiles(const QString &root, const QString &kind) {
+     for (const auto &file : files)
+         if ((kind == "temporary" ? id : hash).match(file.completeBaseName()).hasMatch())
+             result.append(file);
++    if (kind == "images") {
++        const auto covers = safeDir(root, "downloads");
++        if (!covers.isEmpty())
++            for (const auto &file : QDir(covers).entryInfoList({"*.jpg"}, QDir::Files | QDir::NoSymLinks))
++                if (id.match(file.completeBaseName()).hasMatch())
++                    result.append(file);
++        std::sort(result.begin(), result.end(),
++                  [](const QFileInfo &a, const QFileInfo &b) { return a.lastModified() > b.lastModified(); });
++    }
+     return result;
+ }
+ QJsonObject limits(const QString &root) {
+diff --git a/desktop/src/services/LibraryCatalog.cpp b/desktop/src/services/LibraryCatalog.cpp
+index 506411d..ac10ac5 100644
+--- a/desktop/src/services/LibraryCatalog.cpp
++++ b/desktop/src/services/LibraryCatalog.cpp
+@@ -101,8 +101,8 @@ void LibraryCatalog::setPreferences(QJsonObject patch) {
+         if (patch.contains(key))
+             next[key] = patch[key];
+     next["topSize"] = qBound(1, next["topSize"].toInt(50), 500);
+-    for (auto key : {"pauseListeningHistory",
+-                     "systemFont", "hidePlayerArtwork", "showLiked", "showOffline", "showTop", "showCached"})
++    for (auto key : {"pauseListeningHistory", "systemFont", "hidePlayerArtwork", "showLiked", "showOffline",
++                     "showTop", "showCached"})
+         if (!next[key].isBool())
+             next[key] = prefs[key];
+     const QStringList pages{"Home", "Search", "Explore", "Library", "Downloads"};
+@@ -112,7 +112,7 @@ void LibraryCatalog::setPreferences(QJsonObject patch) {
+         next["view"] = prefs["view"];
+     next["lyricsFontSize"] = qBound(12, next["lyricsFontSize"].toInt(18), 40);
+     next["lyricsLineHeight"] = qBound(1.0, next["lyricsLineHeight"].toDouble(1.4), 2.0);
+-    next["crossfadeSeconds"] = qBound(0,next["crossfadeSeconds"].toInt(),12);
++    next["crossfadeSeconds"] = qBound(0, next["crossfadeSeconds"].toInt(), 12);
+     if (next == prefs)
+         return;
+     if (next["pauseListeningHistory"] != prefs["pauseListeningHistory"]) {
+diff --git a/desktop/src/services/MusicService.cpp b/desktop/src/services/MusicService.cpp
+index 87ac264..d605d70 100644
+--- a/desktop/src/services/MusicService.cpp
++++ b/desktop/src/services/MusicService.cpp
+@@ -1,7 +1,7 @@
+ #include "MusicService.h"
+ #include "playback/PlaybackEngineFactory.h"
+-#include <QCryptographicHash>
+ #include <QCoreApplication>
++#include <QCryptographicHash>
+ #include <QDateTime>
+ #include <QFileInfo>
+ #include <QJsonDocument>
+@@ -60,30 +60,31 @@ MusicService::MusicService(Library *l, ConnectClient *c, std::unique_ptr<IPlayba
+           this),
+       resolver(new AudioResolver(this, {}, {}, playbackNetwork)),
+       prefetch(new AudioResolver(this, {}, {}, playbackNetwork)),
+-      fadeResolver(new AudioResolver(this, {}, {}, playbackNetwork)),
+-      stream(std::make_unique<AudioStream>()), engine(std::move(playback)) {
++      fadeResolver(new AudioResolver(this, {}, {}, playbackNetwork)), stream(std::make_unique<AudioStream>()),
++      engine(std::move(playback)) {
+     Q_ASSERT(engine);
+     remote->setProviderCookies([this] { return authenticated ? auth.playbackCookies() : QByteArray(); });
+     peerCache = new ConnectMediaCache(l, c, this);
+     downloadService = new DownloadService(l, this);
+-    cacheService = new CacheStorage(l->directory(),this);
++    cacheService = new CacheStorage(l->directory(), this);
+     cacheService->setBusyCheck([this] {
+         return !engine->source().isEmpty() || bool(preparedStream) || bool(retiringStream) ||
+-            remote->hasTarget() || remote->mediaBusy() || peerCache->busy() ||
+-            downloadService->busy();
++               remote->hasTarget() || remote->mediaBusy() || peerCache->busy() || downloadService->busy();
+     });
+-    connect(cacheService,&CacheStorage::message,this,&MusicService::message);
++    connect(cacheService, &CacheStorage::message, this, &MusicService::message);
+     downloadService->setCookies([this] { return authenticated ? auth.playbackCookies() : QByteArray(); });
+     connect(downloadService, &DownloadService::message, this, &MusicService::message);
+     connect(&catalog, &LibraryCatalog::message, this, &MusicService::message);
+     connect(this, &MusicService::playbackChanged, &catalog, [this](QJsonObject state) {
+-        const bool localOutput = !remote->hasTarget() ||
+-            (connectRenderer && remote->rendersLocally() && preparedTransfer.isEmpty() && !releasingConnect);
++        const bool localOutput = !remote->hasTarget() || (connectRenderer && remote->rendersLocally() &&
++                                                          preparedTransfer.isEmpty() && !releasingConnect);
+         catalog.observePlayback(state, localOutput);
+     });
+     connect(&catalog, &LibraryCatalog::changed, this, [this] {
+-        if (catalog.preferences()["crossfadeSeconds"].toInt() <= 0) discardCrossfade();
+-        else if(wantsPlayback) prepareNext.start();
++        if (catalog.preferences()["crossfadeSeconds"].toInt() <= 0)
++            discardCrossfade();
++        else if (wantsPlayback)
++            prepareNext.start();
+     });
+     connect(this, &MusicService::authenticationChanged, &catalog, [this] { catalog.cancel(); });
+     const auto backendDiagnostic = engine->property("backendDiagnostic").toString();
+@@ -203,8 +204,11 @@ MusicService::MusicService(Library *l, ConnectClient *c, std::unique_ptr<IPlayba
+                 engine->load(source, next);
+                 if (active(next))
+                     engine->play();
+-            } else
++            } else {
+                 action("next");
++                if (active(id))
++                    cancelPlayback(); // Queue ended: release the last file and its cache lease.
++            }
+         });
+     });
+     connect(&auth, &EmbeddedSession::busyChanged, this, &MusicService::loginPendingChanged);
+@@ -242,15 +246,22 @@ MusicService::MusicService(Library *l, ConnectClient *c, std::unique_ptr<IPlayba
+         }
+     });
+     setupConnect();
+-    connect(engine.get(), &IPlaybackEngine::nextPrepared, this, [this](quint64 token,bool ok) {
+-        if (token != fadeToken || fadeGeneration != playbackGeneration) return;
++    connect(engine.get(), &IPlaybackEngine::nextPrepared, this, [this](quint64 token, bool ok) {
++        if (token != fadeToken || fadeGeneration != playbackGeneration)
++            return;
+         fadeReady = ok;
+-        if (ok) tryCrossfade();
+-        else QTimer::singleShot(0,this,[this,token] { if(token==fadeToken) discardCrossfade(); });
++        if (ok)
++            tryCrossfade();
++        else
++            QTimer::singleShot(0, this, [this, token] {
++                if (token == fadeToken)
++                    discardCrossfade();
++            });
+     });
+     connect(engine.get(), &IPlaybackEngine::crossfadeFinished, this, [this] {
+         retiringStream.reset();
+-        if(wantsPlayback) prepareNext.start();
++        if (wantsPlayback)
++            prepareNext.start();
+     });
+     updateRoute();
+     restorePlayback();
+@@ -269,35 +280,48 @@ void MusicService::discardCrossfade() {
+     preparedStream.reset();
+ }
+ void MusicService::prepareCrossfade() {
+-    if (retiringStream || remote->hasTarget() || !wantsPlayback || repeatMode == 1 || !engine->supportsCrossfade() ||
+-        catalog.preferences()["crossfadeSeconds"].toInt() <= 0 ||
++    if (retiringStream || remote->hasTarget() || !wantsPlayback || repeatMode == 1 ||
++        !engine->supportsCrossfade() || catalog.preferences()["crossfadeSeconds"].toInt() <= 0 ||
+         current["sleepTimer"].toObject()["endOfSong"].toBool() || fadeIndex >= 0)
+         return;
+     int next = current["index"].toInt(-1) + 1;
+     if (shuffled && queue.size() > 1) {
+-        do { next = QRandomGenerator::global()->bounded(queue.size()); }
+-        while (next == current["index"].toInt());
+-    } else if (next >= queue.size() && repeatMode == 2) next = 0;
+-    if (next < 0 || next >= queue.size() || next == current["index"].toInt()) return;
++        do {
++            next = QRandomGenerator::global()->bounded(queue.size());
++        } while (next == current["index"].toInt());
++    } else if (next >= queue.size() && repeatMode == 2)
++        next = 0;
++    if (next < 0 || next >= queue.size() || next == current["index"].toInt())
++        return;
+     discardCrossfade();
+     fadeIndex = next;
+     fadeGeneration = playbackGeneration;
+     const auto token = fadeToken;
+     auto local = library->mediaPath(queue[next].id);
+-    if (local.isEmpty()) local = peerCache->path(queue[next].id);
+-    if (!local.isEmpty()) { engine->prepareNext(QUrl::fromLocalFile(local), token); return; }
++    if (local.isEmpty())
++        local = peerCache->path(queue[next].id);
++    if (!local.isEmpty()) {
++        engine->prepareNext(QUrl::fromLocalFile(local), token);
++        return;
++    }
+     preparedStream = std::make_unique<AudioStream>();
+-    connect(fadeResolver,&AudioResolver::ready,this,[this,token](QUrl url,QJsonObject headers,qint64) {
+-        if (token != fadeToken || playbackGeneration != fadeGeneration || !preparedStream) return;
+-        auto source = preparedStream->start(url,headers,token);
+-        if (!source.isEmpty()) engine->prepareNext(source,token);
++    connect(fadeResolver, &AudioResolver::ready, this, [this, token](QUrl url, QJsonObject headers, qint64) {
++        if (token != fadeToken || playbackGeneration != fadeGeneration || !preparedStream)
++            return;
++        auto source = preparedStream->start(url, headers, token);
++        if (!source.isEmpty())
++            engine->prepareNext(source, token);
+     });
+-    connect(fadeResolver,&AudioResolver::error,this,[this,token](QString) {
+-        if (token==fadeToken) discardCrossfade();
++    connect(fadeResolver, &AudioResolver::error, this, [this, token](QString) {
++        if (token == fadeToken)
++            discardCrossfade();
+     });
+-    connect(preparedStream.get(),&AudioStream::requestError,this,[this,token](quint64,QString) {
++    connect(preparedStream.get(), &AudioStream::requestError, this, [this, token](quint64, QString) {
+         // Defer destruction until after the relay's callback has returned.
+-        QTimer::singleShot(0,this,[this,token] { if(token==fadeToken) discardCrossfade(); });
++        QTimer::singleShot(0, this, [this, token] {
++            if (token == fadeToken)
++                discardCrossfade();
++        });
+     });
+     fadeResolver->resolve(queue[next].id, authenticated ? auth.playbackCookies() : QByteArray());
+ }
+@@ -305,19 +329,24 @@ void MusicService::tryCrossfade() {
+     const int milliseconds = catalog.preferences()["crossfadeSeconds"].toInt() * 1000;
+     if (!fadeReady || fadeGeneration != playbackGeneration || fadeIndex < 0 || fadeIndex >= queue.size() ||
+         !wantsPlayback || remote->hasTarget() || milliseconds <= 0 || repeatMode == 1 ||
+-        current["sleepTimer"].toObject()["endOfSong"].toBool()) return;
++        current["sleepTimer"].toObject()["endOfSong"].toBool())
++        return;
+     const auto remaining = current["duration"].toDouble() - current["position"].toDouble();
+     const auto speed = current["speed"].toDouble(1);
+-    if (remaining <= 0 || remaining > milliseconds * speed) return;
++    if (remaining <= 0 || remaining > milliseconds * speed)
++        return;
+     const int next = fadeIndex;
+-    disconnect(resolver,nullptr,this,nullptr);
+-    disconnect(stream.get(),nullptr,this,nullptr);
++    disconnect(resolver, nullptr, this, nullptr);
++    disconnect(stream.get(), nullptr, this, nullptr);
+     // Keep the old relay alive until its fading audio helper has stopped.
+     retiringStream = std::move(stream);
+     stream = preparedStream ? std::move(preparedStream) : std::make_unique<AudioStream>();
+     stream->disconnect(this);
+-    fadeResolver->disconnect(this); fadeResolver->cancel();
+-    fadeReady=false; fadeIndex=-1; ++fadeToken;
++    fadeResolver->disconnect(this);
++    fadeResolver->cancel();
++    fadeReady = false;
++    fadeIndex = -1;
++    ++fadeToken;
+     const auto generation = ++playbackGeneration;
+     ++streamGeneration;
+     current["index"] = next;
+@@ -325,23 +354,27 @@ void MusicService::tryCrossfade() {
+     current["position"] = 0;
+     current["duration"] = queue[next].duration * 1000.0;
+     current["playing"] = false;
+-    pendingSeek = -1; retriedStream=false;
+-    trace.finish("crossfade"); trace.begin(generation,engine->backendName(),"crossfade");
++    pendingSeek = -1;
++    retriedStream = false;
++    trace.finish("crossfade");
++    trace.begin(generation, engine->backendName(), "crossfade");
+     bindSourceCallbacks(generation);
+     emit playbackChanged(current);
+-    if (!engine->activateNext(generation,qMax(100,int(remaining/speed)))) {
++    if (!engine->activateNext(generation, qMax(100, int(remaining / speed)))) {
++        engine->cancel();
+         retiringStream.reset();
+-        resolveAndPlay(queue[next],generation);
++        resolveAndPlay(queue[next], generation);
+     }
+ }
+ void MusicService::clearCache(QString kind) {
+-    if (kind!="audio" && kind!="images" && kind!="temporary") return;
+-    if (remote->hasTarget() || remote->mediaBusy() || peerCache->busy() ||
+-        downloadService->busy()) {
+-        emit message("Wait for downloads and device transfers to finish before clearing cache."); return;
++    if (kind != "audio" && kind != "images" && kind != "temporary")
++        return;
++    if (remote->hasTarget() || remote->mediaBusy() || peerCache->busy() || downloadService->busy()) {
++        emit message("Wait for downloads and device transfers to finish before clearing cache.");
++        return;
+     }
+     cancelPlayback();
+-    current["playing"]=false;
++    current["playing"] = false;
+     emit playbackChanged(current);
+     cacheService->clear(kind);
+ }
+@@ -352,10 +385,13 @@ void MusicService::savePlayback() {
+     QJsonArray items;
+     for (auto value : current["queue"].toArray())
+         items.append(Track::fromWire(value.toObject()).wire());
+-    QJsonObject snapshot{{"schema", 1}, {"queue", items},
++    QJsonObject snapshot{{"schema", 1},
++                         {"queue", items},
+                          {"index", current["index"].toInt(-1)},
+-                         {"position", current["position"]}, {"duration", current["duration"]},
+-                         {"shuffle", shuffled}, {"repeat", repeatMode},
++                         {"position", current["position"]},
++                         {"duration", current["duration"]},
++                         {"shuffle", shuffled},
++                         {"repeat", repeatMode},
+                          {"speed", current["speed"].toDouble(1)},
+                          {"volume", double(engine->volume())}};
+     const auto bytes = QJsonDocument(snapshot).toJson(QJsonDocument::Compact);
+@@ -372,8 +408,8 @@ void MusicService::restorePlayback() {
+     const auto saved = QJsonDocument::fromJson(file.readAll()).object();
+     const auto items = saved["queue"].toArray();
+     const auto index = saved["index"].toInt(-1);
+-    if (saved["schema"].toInt() != 1 || items.isEmpty() || items.size() > 20000 ||
+-        index < 0 || index >= items.size())
++    if (saved["schema"].toInt() != 1 || items.isEmpty() || items.size() > 20000 || index < 0 ||
++        index >= items.size())
+         return;
+     QList<Track> restored;
+     QJsonArray sanitized;
+@@ -395,11 +431,17 @@ void MusicService::restorePlayback() {
+     repeatMode = qBound(0, saved["repeat"].toInt(), 2);
+     const auto speed = qBound(.25, bounded(saved["speed"], 1, 4), 4.0);
+     engine->setVolume(float(bounded(saved["volume"], .75, 1)));
+-    current = {{"queue", sanitized}, {"index", index}, {"song", queue[index].wire()},
+-               {"position", position}, {"duration", duration}, {"playing", false},
+-               {"shuffle", shuffled}, {"repeat", repeatMode}, {"speed", speed},
+-               {"deviceVolume", QJsonObject{{"level", qRound(engine->volume() * 100)},
+-                                            {"min", 0}, {"max", 100}}}};
++    current = {
++        {"queue", sanitized},
++        {"index", index},
++        {"song", queue[index].wire()},
++        {"position", position},
++        {"duration", duration},
++        {"playing", false},
++        {"shuffle", shuffled},
++        {"repeat", repeatMode},
++        {"speed", speed},
++        {"deviceVolume", QJsonObject{{"level", qRound(engine->volume() * 100)}, {"min", 0}, {"max", 100}}}};
+     localCheckpoint = current;
+     // Do not resolve a stream or start audio until the user presses Play.
+     remote->rememberLocalPlayback(current);
+@@ -408,12 +450,12 @@ void MusicService::restorePlayback() {
+ MusicService::~MusicService() {
+     // Catalog flushing can emit changed(); finish it before playback members are destroyed.
+     catalog.checkpoint();
+-    disconnect(&catalog,nullptr,this,nullptr);
++    disconnect(&catalog, nullptr, this, nullptr);
+     savePlayback();
+     remote->setProviderCookies({});
+     cancelPlayback();
+     delete cacheService;
+-    cacheService=nullptr;
++    cacheService = nullptr;
+ }
+ bool MusicService::active(PlaybackRequest id) const {
+     return id != 0 && id == playbackGeneration && (connectRenderer || (!remote->hasTarget() && !remoteRoute));
+@@ -1105,7 +1147,8 @@ void MusicService::action(QString name) {
+ }
+ void MusicService::seek(qint64 position) {
+     discardCrossfade();
+-    if(wantsPlayback) prepareNext.start();
++    if (wantsPlayback)
++        prepareNext.start();
+     if (remoteUnavailable())
+         return;
+     if (remote->connected())
+@@ -1138,6 +1181,8 @@ void MusicService::shuffle(bool v) {
+     if (remoteUnavailable())
+         return;
+     shuffled = v;
++    if (wantsPlayback)
++        prepareNext.start();
+     if (remote->connected())
+         remote->command({{"name", "shuffle"}, {"enabled", v}});
+ }
+@@ -1146,6 +1191,8 @@ void MusicService::repeat(int v) {
+     if (remoteUnavailable())
+         return;
+     repeatMode = v;
++    if (wantsPlayback)
++        prepareNext.start();
+     if (remote->connected())
+         remote->command({{"name", "repeat"}, {"mode", v}});
+ }
+diff --git a/desktop/src/services/MusicService.h b/desktop/src/services/MusicService.h
+index 14f093f..ebbb588 100644
+--- a/desktop/src/services/MusicService.h
++++ b/desktop/src/services/MusicService.h
+@@ -1,10 +1,10 @@
+ #pragma once
+ #include "AudioResolver.h"
+ #include "AudioStream.h"
++#include "CacheStorage.h"
+ #include "ConnectClient.h"
+ #include "ConnectMediaCache.h"
+ #include "DownloadService.h"
+-#include "CacheStorage.h"
+ #include "EmbeddedSession.h"
+ #include "LibraryCatalog.h"
+ #include "SearchEngine.h"
+@@ -72,13 +72,19 @@ class MusicService : public QObject {
+     QString connectedLyrics(QString song) const {
+         return peerCache->lyrics(song);
+     }
+-    DownloadService *downloads() const { return downloadService; }
+-    CacheStorage *cacheStorage() const { return cacheService; }
++    DownloadService *downloads() const {
++        return downloadService;
++    }
++    CacheStorage *cacheStorage() const {
++        return cacheService;
++    }
+     void clearCache(QString kind);
+-    void checkpoint() { catalog.checkpoint(); savePlayback(); }
++    void checkpoint() {
++        catalog.checkpoint();
++        savePlayback();
++    }
+     bool canRestoreBackup() const {
+-        return !remote->hasTarget() && !remote->mediaBusy() && !peerCache->busy() &&
+-            !downloadService->busy();
++        return !remote->hasTarget() && !remote->mediaBusy() && !peerCache->busy() && !downloadService->busy();
+     }
+   signals:
+     void authenticationChanged(bool loggedIn);
+diff --git a/desktop/src/services/MusicServiceConnect.cpp b/desktop/src/services/MusicServiceConnect.cpp
+index 77b9321..aa3cf7d 100644
+--- a/desktop/src/services/MusicServiceConnect.cpp
++++ b/desktop/src/services/MusicServiceConnect.cpp
+@@ -247,15 +247,16 @@ void MusicService::startConnectTrack(QJsonObject s) {
+                                     self->authenticated ? self->auth.playbackCookies() : QByteArray());
+         }
+     };
+-    if (!remote->mediaProviders().isEmpty()) {
+-        emit message("Receiving audio from the connected phone…");
+-        peerCache->fetch(track, load);
+-    } else {
+-        auto path = library->mediaPath(track.id);
+-        if (!QFileInfo(path).isReadable())
+-            path = peerCache->path(track.id);
++    auto path = library->mediaPath(track.id);
++    if (!QFileInfo(path).isReadable())
++        path = peerCache->path(track.id);
++    if (!path.isEmpty())
+         load(path, {});
+-    }
++    else if (!remote->mediaProviders().isEmpty()) {
++        emit message("Receiving audio from the connected device…");
++        peerCache->fetch(track, load);
++    } else
++        load({}, {});
+ }
+ void MusicService::executeConnectCommand(QJsonObject c) {
+     if (!connectRenderer || !remote->rendersLocally() || !preparedTransfer.isEmpty() || releasingConnect)
+@@ -385,7 +386,7 @@ void MusicService::executeConnectCommand(QJsonObject c) {
+         for (auto i : permutation)
+             order.append(i);
+         current["order"] = order;
+-    } else if (name == "shuffleOrder") {
++    } else if (name == "order" || name == "shuffleOrder") {
+         auto candidate = current;
+         candidate["order"] = c["order"];
+         if (normalizeSession(candidate))
+diff --git a/desktop/tests/ConnectHandoverTests.cpp b/desktop/tests/ConnectHandoverTests.cpp
+new file mode 100644
+index 0000000..91d0cbf
+--- /dev/null
++++ b/desktop/tests/ConnectHandoverTests.cpp
+@@ -0,0 +1,258 @@
++#include "services/MusicService.h"
++#include <QFile>
++#include <QTemporaryDir>
++#include <QtTest>
++using namespace velune;
++
++// Real TLS/framing/session services, isolated data, and a controllable audio acknowledgement.
++class HandoverEngine : public IPlaybackEngine {
++  public:
++    QUrl url;
++    PlaybackRequest request = 0;
++    qint64 pos = 0;
++    bool playing = false, failLoad = false, acknowledge = true;
++    int releases = 0;
++    float level = .75f, rate = 1;
++    bool available() const override {
++        return true;
++    }
++    void load(const QUrl &u, PlaybackRequest id) override {
++        url = u;
++        request = id;
++        playing = false;
++        QTimer::singleShot(0, this, [this, id] {
++            if (id != request)
++                return;
++            if (failLoad)
++                emit errorOccurred(id, "Fixture preparation failure");
++            else
++                emit mediaReady(id);
++        });
++    }
++    void play() override {
++        playing = true;
++        emit stateChanged(request, PlaybackState::Playing);
++    }
++    void pause() override {
++        playing = false;
++        emit stateChanged(request, PlaybackState::Paused);
++    }
++    void release() override {
++        ++releases;
++        pause();
++        if (acknowledge)
++            confirm();
++    }
++    void confirm() {
++        emit pauseConfirmed(request);
++    }
++    void resume() override {
++        play();
++    }
++    void stop() override {
++        pause();
++    }
++    void cancel() override {
++        playing = false;
++        url = QUrl();
++        request = 0;
++    }
++    void seek(qint64 p) override {
++        pos = p;
++        emit positionChanged(request, p);
++    }
++    void setVolume(float v) override {
++        level = v;
++    }
++    void setSpeed(float v) override {
++        rate = v;
++    }
++    float volume() const override {
++        return level;
++    }
++    qint64 position() const override {
++        return pos;
++    }
++    qint64 duration() const override {
++        return 180000;
++    }
++    bool seekable() const override {
++        return true;
++    }
++    QUrl source() const override {
++        return url;
++    }
++    PlaybackState state() const override {
++        return playing ? PlaybackState::Playing : PlaybackState::Paused;
++    }
++};
++struct Device {
++    QTemporaryDir data;
++    Library library{data.path()};
++    ConnectClient client{&library};
++    HandoverEngine *audio = new HandoverEngine;
++    MusicService music{&library, &client, std::unique_ptr<IPlaybackEngine>(audio)};
++    Device() {
++        // Keep authentication/keyring restoration outside this isolated protocol test.
++        QCoreApplication::removePostedEvents(music.findChild<EmbeddedSession *>(), QEvent::MetaCall);
++    }
++    void cache(const QList<Track> &tracks) {
++        for (const auto &track : tracks) {
++            QFile file(data.filePath(track.id + ".mp3"));
++            if (!file.open(QIODevice::WriteOnly))
++                qFatal("Cannot create fixture");
++            file.write("Audio is supplied by the fake engine");
++            file.close();
++            library.registerMedia(track, file.fileName(), false);
++        }
++    }
++};
++class ConnectHandoverTests : public QObject {
++    Q_OBJECT
++    QList<Track> tracks() {
++        QList<Track> result;
++        for (auto id : {"abcdefghijk", "12345678901", "abcdefghij2"}) {
++            Track t;
++            t.id = id;
++            t.title = id;
++            t.duration = 180;
++            result.append(t);
++        }
++        return result;
++    }
++  private slots:
++    void roundTripAndAndroidCommands() {
++        Device host, source;
++        auto songs = tracks();
++        host.cache(songs);
++        source.cache(songs);
++        source.music.play(songs, 1);
++        source.music.seek(42000);
++        source.music.command({{"name", "speed"}, {"speed", 1.25}});
++        source.music.command({{"name", "repeat"}, {"mode", 2}});
++        source.client.attach("127.0.0.1", host.client.listeningPort(), host.client.identity());
++        QTRY_VERIFY_WITH_TIMEOUT(host.client.rendersLocally() && host.audio->playing, 6000);
++        QVERIFY(!source.audio->playing);
++        QTRY_COMPARE(source.client.playback()["rendererId"].toString(), host.client.identity());
++        QCOMPARE(host.audio->pos, 42000);
++        QCOMPARE(host.audio->rate, 1.25f);
++        QCOMPARE(host.music.playback()["repeat"].toInt(), 2);
++        QCOMPARE(host.music.playback()["index"].toInt(), 1);
++        source.client.command({{"name", "shuffle"}, {"enabled", true}});
++        const QJsonArray order{1, 0, 2};
++        source.client.command({{"name", "order"}, {"order", order}}); // Android wire name.
++        QTRY_COMPARE(host.music.playback()["order"].toArray(), order);
++        source.client.command(
++            {{"name", "sleepTimer"},
++             {"timer", QJsonObject{{"id", "timer"}, {"remainingMs", -1}, {"endOfSong", true}}}});
++        QTRY_COMPARE(host.music.playback()["sleepTimer"].toObject()["id"].toString(), QString("timer"));
++        source.client.chooseThisComputer();
++        QTRY_VERIFY_WITH_TIMEOUT(source.client.rendersLocally() && source.audio->playing, 6000);
++        QVERIFY(!host.audio->playing);
++        QCOMPARE(source.audio->pos, 42000);
++        QCOMPARE(source.audio->rate, 1.25f);
++        QCOMPARE(source.music.playback()["order"].toArray(), order);
++        QVERIFY(source.music.playback()["sleepTimer"].toObject()["endOfSong"].toBool());
++        source.music.action("next");
++        QTRY_COMPARE(source.music.playback()["index"].toInt(), 0);
++    }
++    void waitsForReleaseAndIgnoresStaleAcknowledgement() {
++        Device host, source;
++        auto songs = tracks();
++        host.cache(songs);
++        source.cache(songs);
++        source.audio->acknowledge = false;
++        source.music.play(songs);
++        source.client.attach("127.0.0.1", host.client.listeningPort(), host.client.identity());
++        QTRY_COMPARE_WITH_TIMEOUT(source.audio->releases, 1, 6000);
++        QVERIFY(!host.audio->playing);
++        QVERIFY(source.client.rendersLocally());
++        emit source.audio->pauseConfirmed(source.audio->request + 100);
++        QTest::qWait(50);
++        QVERIFY(!host.audio->playing);
++        source.audio->confirm();
++        QTRY_VERIFY(host.audio->playing);
++        QVERIFY(!source.audio->playing);
++    }
++    void transfersPeerAudioBeforeReleasingSource() {
++        Device host, source;
++        auto songs = tracks();
++        source.cache(songs);
++        source.music.play(songs);
++        source.client.attach("127.0.0.1", host.client.listeningPort(), host.client.identity());
++        QTRY_VERIFY_WITH_TIMEOUT(host.client.rendersLocally() && host.audio->playing, 6000);
++        QVERIFY(!source.audio->playing);
++        QFile received(host.audio->source().toLocalFile());
++        QVERIFY(received.open(QIODevice::ReadOnly));
++        QCOMPARE(received.readAll(), QByteArray("Audio is supplied by the fake engine"));
++        source.client.detach();
++        QTRY_VERIFY(host.client.peerInfo().isEmpty());
++        QVERIFY(host.audio->playing);
++        QVERIFY(QFileInfo::exists(host.audio->source().toLocalFile()));
++    }
++    void releaseTimeoutStaysPausedAndCanRetry() {
++        Device host, source;
++        auto songs = tracks();
++        host.cache(songs);
++        source.cache(songs);
++        source.audio->acknowledge = false;
++        source.music.play(songs);
++        QSignalSpy errors(&host.client, &ConnectClient::error);
++        source.client.attach("127.0.0.1", host.client.listeningPort(), host.client.identity());
++        QTRY_COMPARE_WITH_TIMEOUT(source.audio->releases, 1, 6000);
++        QTRY_VERIFY_WITH_TIMEOUT(!errors.isEmpty(), 10000);
++        QVERIFY(!host.audio->playing);
++        QVERIFY(!source.audio->playing);
++        source.audio->confirm(); // Late acknowledgement cannot commit an aborted transfer.
++        QTest::qWait(50);
++        QVERIFY(!host.client.rendersLocally());
++        source.audio->acknowledge = true;
++        source.music.action("resume");
++        QTRY_VERIFY(source.audio->playing);
++        source.client.attach("127.0.0.1", host.client.listeningPort(), host.client.identity());
++        QTRY_VERIFY_WITH_TIMEOUT(host.audio->playing, 6000);
++        QVERIFY(!source.audio->playing);
++    }
++    void pausedTransferAndControllerDisconnect() {
++        Device host, source;
++        auto songs = tracks();
++        host.cache(songs);
++        source.cache(songs);
++        source.music.play(songs);
++        source.music.seek(23000);
++        source.music.action("pause");
++        source.client.attach("127.0.0.1", host.client.listeningPort(), host.client.identity());
++        QTRY_VERIFY_WITH_TIMEOUT(host.client.rendersLocally(), 6000);
++        QVERIFY(!host.audio->playing);
++        QVERIFY(!source.audio->playing);
++        QCOMPARE(host.audio->pos, 23000);
++        QTRY_COMPARE(source.client.playback()["rendererId"].toString(), host.client.identity());
++        source.music.action("resume");
++        QTRY_VERIFY(host.audio->playing);
++        source.client.detach();
++        QTRY_VERIFY(host.client.peerInfo().isEmpty());
++        QVERIFY(host.audio->playing);
++        QVERIFY(!source.audio->playing);
++        QCOMPARE(host.music.playback()["queue"].toArray().size(), 3);
++    }
++    void preparationFailureKeepsSourceAndCanRetry() {
++        Device host, source;
++        auto songs = tracks();
++        host.cache(songs);
++        source.cache(songs);
++        host.audio->failLoad = true;
++        QSignalSpy errors(&host.client, &ConnectClient::error);
++        source.music.play(songs);
++        source.client.attach("127.0.0.1", host.client.listeningPort(), host.client.identity());
++        QTRY_VERIFY_WITH_TIMEOUT(!errors.isEmpty(), 6000);
++        QVERIFY(source.audio->playing);
++        QVERIFY(!host.audio->playing);
++        QCOMPARE(source.audio->releases, 0);
++        host.audio->failLoad = false;
++        source.client.attach("127.0.0.1", host.client.listeningPort(), host.client.identity());
++        QTRY_VERIFY_WITH_TIMEOUT(host.audio->playing, 6000);
++        QVERIFY(!source.audio->playing);
++    }
++};
++QTEST_GUILESS_MAIN(ConnectHandoverTests)
++#include "ConnectHandoverTests.moc"
+diff --git a/desktop/tests/PlaybackResumeTests.cpp b/desktop/tests/PlaybackResumeTests.cpp
+index a3f3697..e17c939 100644
+--- a/desktop/tests/PlaybackResumeTests.cpp
++++ b/desktop/tests/PlaybackResumeTests.cpp
+@@ -142,7 +142,8 @@ class PlaybackResumeTests : public QObject {
+         Library library(data.path());
+         {
+             LibraryCatalog catalog(&library, {});
+-            catalog.setPreferences({{"crossfadeSeconds", 4}, {"defaultPage", "Downloads"}, {"systemFont", true}});
++            catalog.setPreferences(
++                {{"crossfadeSeconds", 4}, {"defaultPage", "Downloads"}, {"systemFont", true}});
+         }
+         {
+             LibraryCatalog catalog(&library, {});
+diff --git a/desktop/tests/SettingsUiTests.cpp b/desktop/tests/SettingsUiTests.cpp
+index 3c30af0..a1d121f 100644
+--- a/desktop/tests/SettingsUiTests.cpp
++++ b/desktop/tests/SettingsUiTests.cpp
+@@ -68,9 +68,11 @@ class SettingsUiTests : public QObject {
+         QCOMPARE(root->property("page").toString(), "Settings");
+         QCOMPARE(root->property("settingsCategory").toString(), "Storage");
+         auto *settings = root->findChild<QObject *>("desktopSettings");
+-        const QStringList removed{"Remember last playback","Pause when volume reaches zero",
+-            "Download liked songs automatically","Default playback speed","Sleep timer"};
+-        for(auto *child:settings->findChildren<QObject *>()) QVERIFY(!removed.contains(child->property("text").toString()));
++        const QStringList removed{"Remember last playback", "Pause when volume reaches zero",
++                                  "Download liked songs automatically", "Default playback speed",
++                                  "Sleep timer"};
++        for (auto *child : settings->findChildren<QObject *>())
++            QVERIFY(!removed.contains(child->property("text").toString()));
+         QVERIFY(settings->findChild<QObject *>("cacheSettings"));
+         QVERIFY(settings->findChild<QObject *>("backupSettings"));
+         auto *scroll = settings->property("contentItem").value<QObject *>();
+@@ -106,7 +108,8 @@ class SettingsUiTests : public QObject {
+                                           Q_ARG(QVariant, QVariant(true))));
+         QVERIFY(backend.state()["preferences"].toMap()["hidePlayerArtwork"].toBool());
+         QTemporaryDir selected;
+-        QVERIFY(QMetaObject::invokeMethod(root, "saveDownloadFolder",
++        QVERIFY(QMetaObject::invokeMethod(
++            root, "saveDownloadFolder",
+             Q_ARG(QVariant, QVariant(QUrl::fromLocalFile(selected.path()).toString()))));
+         QCOMPARE(backend.lastAction, "downloadFolder");
+         QCOMPARE(backend.lastArgs["items"].toList().size(), 1);
+diff --git a/desktop/tests/StorageFeatureTests.cpp b/desktop/tests/StorageFeatureTests.cpp
+index 209fbe0..32c7306 100644
+--- a/desktop/tests/StorageFeatureTests.cpp
++++ b/desktop/tests/StorageFeatureTests.cpp
+@@ -43,6 +43,9 @@ class StorageFeatureTests : public QObject {
+         QVERIFY(QDir().mkpath(data.filePath("downloads")));
+         QVERIFY(write(data.filePath("downloads/abcdefghijk.source"), "complete conversion source"));
+         QVERIFY(write(data.filePath("downloads/user.mp3"), "also user music"));
++        QVERIFY(write(a + ".cover", "cached artwork"));
++        QVERIFY(write(a + ".lyrics", "cached lyrics"));
++        QVERIFY(write(data.filePath("downloads/abcdefghijk.jpg"), "derived cover"));
+         bool busy = true;
+         CacheStorage cache(data.path());
+         cache.setBusyCheck([&] { return busy; });
+@@ -57,6 +60,10 @@ class StorageFeatureTests : public QObject {
+         QVERIFY(cache.clear("audio"));
+         QVERIFY(!QFileInfo::exists(b + ".audio"));
+         QVERIFY(cache.clear("temporary"));
++        QVERIFY(cache.clear("images"));
++        QVERIFY(!QFileInfo::exists(a + ".cover"));
++        QVERIFY(!QFileInfo::exists(a + ".lyrics"));
++        QVERIFY(!QFileInfo::exists(data.filePath("downloads/abcdefghijk.jpg")));
+         QVERIFY(!QFileInfo::exists(data.filePath("downloads/abcdefghijk.source")));
+         QCOMPARE(read(song), QByteArray("user music"));
+         QCOMPARE(read(data.filePath("downloads/user.mp3")), QByteArray("also user music"));
+diff --git a/docs/release-notes/v1.4.4.md b/docs/release-notes/v1.4.4.md
+new file mode 100644
+index 0000000..0f29e13
+--- /dev/null
++++ b/docs/release-notes/v1.4.4.md
+@@ -0,0 +1,6 @@
++## New in 1.4.4
++
++- Improve Automix scoring and add feedback controls for recommendations. Keep Quran recitations separate from music in the automatic queue.
++- Restore downloaded songs from MP3 files that survive clearing Android app data. Velune rebuilds missing download entries and can recover the song ID from the original filename when the embedded tag is unreadable.
++- Migrate the Linux desktop interface to Qt Quick (QML) and update the installation guide.
++- Improve desktop Connect playback handover, resume handling, and backup and local storage behavior.

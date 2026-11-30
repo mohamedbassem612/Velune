@@ -32,8 +32,6 @@ class LocalLibrarySync @Inject constructor(
     val status = MutableStateFlow(LibrarySyncStatus.Idle)
     private val mutex = Mutex()
     private val connectPreferences = context.getSharedPreferences("tv_library_owner", Context.MODE_PRIVATE)
-    fun hasConnectLibrary() = connectPreferences.contains("peer")
-    fun ownsConnectLibrary(peerId: String) = connectPreferences.getString("peer", null) == peerId
     private val file = AtomicFile(File(context.noBackupFilesDir, "local-library-sync.json"))
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     // Device identity and conflict clocks must not be cloned by Android backup.
@@ -78,7 +76,7 @@ class LocalLibrarySync @Inject constructor(
         }
     }
 
-    private suspend fun capture(): LibrarySnapshot = database.withTransaction {
+    private suspend fun MusicDatabase.capture(): LibrarySnapshot {
         val likes = likedSongsByRowIdAsc().first().filterNot { it.song.isLocal }
             .map { SyncLike(it.toSyncTrack(), true) }
         val lists = playlistsByCreateDateAsc().first().filterNot { it.playlist.isLocal }.map { list ->
@@ -96,40 +94,59 @@ class LocalLibrarySync @Inject constructor(
         // Falling outside the recent window is not deletion. Check previously observed events explicitly.
         val retained = previous.history.filter { !it.removed && it.key !in recentKeys &&
             localSyncEventExists(it.track.id, LocalDateTime.parse(it.timestamp), it.playTime) }
-        LibraryMerge.observe(previous, LibrarySnapshot(device = device, likes = likes, playlists = lists, history = recent + retained))
+        return LibraryMerge.observe(previous, LibrarySnapshot(device = device, likes = likes, playlists = lists, history = recent + retained))
     }
 
     suspend fun snapshot(connect: Boolean = false): LibrarySnapshot = withContext(Dispatchers.IO) {
-        mutex.withLock { capture().also { save(it) }.let { if (connect) it else it.copy(history = it.history.filterNot { event -> event.removed }) } }
+        mutex.withLock {
+            val snapshot = database.withTransaction { capture() }
+            save(snapshot)
+            if (connect) snapshot else snapshot.copy(history = snapshot.history.filterNot { it.removed })
+        }
     }
 
-    suspend fun accept(remote: LibrarySnapshot, connect: Boolean = false, connectPeer: String? = null, authorized: () -> Boolean = { true }): LibrarySnapshot = withContext(Dispatchers.IO) {
+    suspend fun accept(
+        remote: LibrarySnapshot,
+        connect: Boolean = false,
+        connectPeer: String? = null,
+        onReplacingCatalog: suspend () -> Unit = {},
+        authorized: () -> Boolean = { true },
+    ): LibrarySnapshot = withContext(Dispatchers.IO) {
         validate(remote)
         mutex.withLock {
             check(authorized()) { "Library peer is no longer authorized" }
-            val replacing = connectPeer != null && !ownsConnectLibrary(connectPeer)
-            val previous = capture()
-            val local = if (replacing) LibrarySnapshot(device = device) else previous
-            val merged = LibraryMerge.forConnect(previous, remote, replacing)
-            val oldLikes = local.likes.associateBy { it.track.id }
-            val oldLists = local.playlists.associateBy { it.id }
-            database.withTransaction {
+            val owner = connectPreferences.getString("peer", null)
+            val replacing = connectPeer != null && owner != connectPeer
+            val merged = database.withTransaction {
+                val previous = capture()
+                val incoming = LibraryMerge.forConnect(previous, remote, replacing)
+                val keepCatalog = replacing && owner != null && previous.hasSameConnectCatalog(incoming)
+                val oldLikes = if (replacing) emptyMap() else previous.likes.associateBy { it.track.id }
+                val oldLists = if (replacing) emptyMap() else previous.playlists.associateBy { it.id }
+                val keepHistory = keepCatalog && previous.history.filterNot { it.removed }.let { active ->
+                    active.size == countConnectListenEvents() &&
+                        active.mapTo(hashSetOf()) { it.key } == incoming.history.filterNot { it.removed }.mapTo(hashSetOf()) { it.key }
+                }
+                if (replacing && !keepCatalog) onReplacingCatalog()
                 check(authorized()) { "Library peer is no longer authorized" }
-                if (replacing) {
-                    // The TV presents one phone library. Never export removals to the old phone.
+                if (replacing && !keepCatalog) {
+                    // The TV presents one source library at a time.
                     clearConnectSongLibrary()
                     playlistsByCreateDateAsc().first().filterNot { it.playlist.isLocal }.forEach {
                         delete(it.playlist)
                     }
+                }
+                if (replacing && !keepHistory) {
+                    if (keepCatalog) resetConnectPlayTime()
                     clearConnectListenHistory()
                 }
-                merged.likes.filter { it.version > (oldLikes[it.track.id]?.version ?: SyncVersion()) }.forEach { item ->
+                if (!keepCatalog) incoming.likes.filter { it.version > (oldLikes[it.track.id]?.version ?: SyncVersion()) }.forEach { item ->
                     insert(item.track.toMetadata())
                     val existing = song(item.track.id).first()?.song ?: error("Missing synced song")
                     update(existing.copy(liked = item.liked, likedDate = if (item.liked) existing.likedDate ?: LocalDateTime.now() else null,
                         inLibrary = if (item.liked) existing.inLibrary ?: LocalDateTime.now() else existing.inLibrary))
                 }
-                merged.playlists.filter { it.version > (oldLists[it.id]?.version ?: SyncVersion()) }.forEach { item ->
+                if (!keepCatalog) incoming.playlists.filter { it.version > (oldLists[it.id]?.version ?: SyncVersion()) }.forEach { item ->
                     val existing = playlist(item.id).first()?.playlist
                     if (item.removed) {
                         existing?.let { update(it.copy(bookmarkedAt = null)) }
@@ -148,7 +165,7 @@ class LocalLibrarySync @Inject constructor(
                         }
                     }
                 }
-                merged.history.forEach { item ->
+                if (!keepHistory) incoming.history.forEach { item ->
                     val timestamp = LocalDateTime.parse(item.timestamp)
                     if (item.removed) {
                         deleteLocalSyncEvent(item.track.id, timestamp, item.playTime)
@@ -158,6 +175,14 @@ class LocalLibrarySync @Inject constructor(
                         incrementTotalPlayTime(item.track.id, item.playTime)
                     }
                 }
+                // Keep the TV's existing playlist metadata with the new owner's clocks.
+                // Otherwise the next capture would treat different artwork or track metadata as local edits.
+                if (keepCatalog) {
+                    val retained = previous.playlists.filterNot { it.removed }.associateBy { it.id }
+                    incoming.copy(playlists = incoming.playlists.map { item ->
+                        if (item.removed) item else retained.getValue(item.id).copy(version = item.version)
+                    })
+                } else incoming
             }
             save(merged)
             if (connectPeer != null) connectPreferences.edit().putString("peer", connectPeer).commit()

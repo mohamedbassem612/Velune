@@ -71,7 +71,7 @@ class HandoverController(private val service: MusicService) : Player.Listener {
     val error = MutableStateFlow<String?>(null)
     val transferStatus = MutableStateFlow<String?>(null)
     val pendingDeviceId = MutableStateFlow<String?>(null)
-    // Only a successfully imported library completes onboarding for this peer identity.
+    // Show the import only when the selected peer brings a different catalog.
     val firstLibrarySync = MutableStateFlow<Map<String, String>>(emptyMap())
     val libraryStatus get() = service.localLibrarySync.status
     var applyingState = false
@@ -127,6 +127,12 @@ class HandoverController(private val service: MusicService) : Player.Listener {
         val library = ConnectLibraryExchange(service.localLibrarySync, onReceived = {
             if (isTv && peers[id] === this) {
                 firstLibrarySync.value = firstLibrarySync.value - id
+            }
+        }, onReplacingCatalog = {
+            withContext(Dispatchers.Main) {
+                if (isTv && peers[id] === this@Peer && libraryPeerId == id) {
+                    firstLibrarySync.value = mapOf(id to channel.name)
+                }
             }
         }, tvPeer = id.takeIf { isTv }, enabled = { !isTv || libraryPeerId == id }) { trust.contains(channel.id) && !isolated }
         fun send(message: JSONObject) {
@@ -897,8 +903,7 @@ class HandoverController(private val service: MusicService) : Player.Listener {
                 val currentLibraryPeer = libraryPeerId
                 if (isTv && (first.optString("deviceType") != "desktop" || currentLibraryPeer !in peers)) {
                     libraryPeerId = channel.id
-                    firstLibrarySync.value = if (!service.localLibrarySync.ownsConnectLibrary(channel.id))
-                        mapOf(channel.id to channel.name) else emptyMap()
+                    firstLibrarySync.value = emptyMap()
                 }
                 val requestedPlayback = first.optBoolean("startPlayback")
                 val phoneState = first.getJSONObject("state").sessionState()

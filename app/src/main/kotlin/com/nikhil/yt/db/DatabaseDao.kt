@@ -1176,6 +1176,12 @@ interface DatabaseDao {
     @Query("DELETE FROM event WHERE songId IN (SELECT id FROM song WHERE isLocal = 0)")
     fun clearConnectListenHistory()
 
+    @Query("SELECT COUNT(*) FROM event WHERE songId IN (SELECT id FROM song WHERE isLocal = 0)")
+    fun countConnectListenEvents(): Int
+
+    @Query("UPDATE song SET totalPlayTime = 0 WHERE isLocal = 0 AND totalPlayTime != 0")
+    fun resetConnectPlayTime()
+
     @Query("UPDATE song SET liked = 0, likedDate = NULL, inLibrary = NULL, totalPlayTime = 0 WHERE isLocal = 0")
     fun clearConnectSongLibrary()
 

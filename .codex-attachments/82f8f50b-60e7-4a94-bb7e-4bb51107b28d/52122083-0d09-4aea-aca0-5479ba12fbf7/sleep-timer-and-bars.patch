@@ -1,0 +1,373 @@
+diff --git a/app/src/main/kotlin/com/nikhil/yt/playback/MusicService.kt b/app/src/main/kotlin/com/nikhil/yt/playback/MusicService.kt
+index b5a0bc6..a26b30a 100644
+--- a/app/src/main/kotlin/com/nikhil/yt/playback/MusicService.kt
++++ b/app/src/main/kotlin/com/nikhil/yt/playback/MusicService.kt
+@@ -591,7 +591,13 @@ class MusicService :
+                 .apply {
+                     addListener(this@MusicService)
+                     sleepTimer = SleepTimer(scope, this,
+-                        requestRemoteChange = { handoverController.setSleepTimer(it) })
++                        requestRemoteChange = { handoverController.setSleepTimer(it) },
++                        elapsedMillis = { android.os.SystemClock.elapsedRealtime() },
++                        onFinished = {
++                            // Nothing may resume playback that the timer just stopped.
++                            wasPlayingBeforeAudioFocusLoss = false
++                            wasAutoPausedByDeviceMute = false
++                        })
+                     addListener(sleepTimer)
+                     addAnalyticsListener(PlaybackStatsListener(false, this@MusicService))
+                     setOffloadEnabled(false)
+@@ -3918,7 +3924,7 @@ class MusicService :
+         player.currentMediaItem != null
+     ) {
+         scope.launch(SilentHandler) {
+-            if (suppressAutoPlayback || player.playbackState == STATE_IDLE || player.mediaItemCount == 0) return@launch
++            if (suppressAutoPlayback || sleepTimer.stoppedByTimer || player.playbackState == STATE_IDLE || player.mediaItemCount == 0) return@launch
+             val lastMediaMetadata = player.currentMetadata
+             val existingAutomix = automixItems.value.takeIf { automixSeedMediaId == lastMediaMetadata?.id }.orEmpty()
+             if (existingAutomix.isNotEmpty()) {
+@@ -3936,7 +3942,7 @@ class MusicService :
+                     withContext(Dispatchers.IO) {
+                         YouTube.next(WatchEndpoint(videoId = lastMediaMetadata.id))
+                     }.onSuccess { nextResult ->
+-                        if (suppressAutoPlayback || player.playbackState == STATE_IDLE || player.mediaItemCount == 0) return@onSuccess
++                        if (suppressAutoPlayback || sleepTimer.stoppedByTimer || player.playbackState == STATE_IDLE || player.mediaItemCount == 0) return@onSuccess
+                         val hideExplicit = dataStore.get(HideExplicitKey, false)
+                         val hideVideo = dataStore.get(HideVideoKey, false)
+                         val radioItems = refineAutomixItems(
+diff --git a/app/src/main/kotlin/com/nikhil/yt/playback/PlayerConnection.kt b/app/src/main/kotlin/com/nikhil/yt/playback/PlayerConnection.kt
+index 82facf5..2dd717d 100644
+--- a/app/src/main/kotlin/com/nikhil/yt/playback/PlayerConnection.kt
++++ b/app/src/main/kotlin/com/nikhil/yt/playback/PlayerConnection.kt
+@@ -59,6 +59,8 @@ class PlayerConnection(
+             SharingStarted.Lazily,
+             player.playWhenReady && player.playbackState != STATE_ENDED
+         )
++    /** True only while audio is really being rendered (not merely requested). */
++    val isSoundPlaying = MutableStateFlow(player.isPlaying)
+     val mediaMetadata = MutableStateFlow(player.currentMetadata)
+     val currentSong =
+         mediaMetadata.flatMapLatest {
+@@ -109,6 +111,7 @@ class PlayerConnection(
+ 
+         playbackState.value = player.playbackState
+         playWhenReady.value = player.playWhenReady
++        isSoundPlaying.value = player.isPlaying
+         playbackParameters.value = player.playbackParameters
+         val currentMeta = player.currentMetadata ?: service.currentMediaMetadata.value
+         mediaMetadata.value = currentMeta
+@@ -217,6 +220,11 @@ class PlayerConnection(
+         reason: Int,
+     ) {
+         playWhenReady.value = newPlayWhenReady
++        isSoundPlaying.value = player.isPlaying
++    }
++
++    override fun onIsPlayingChanged(isPlaying: Boolean) {
++        isSoundPlaying.value = isPlaying
+     }
+ 
+     override fun onPlaybackParametersChanged(playbackParameters: PlaybackParameters) {
+diff --git a/app/src/main/kotlin/com/nikhil/yt/playback/SleepTimer.kt b/app/src/main/kotlin/com/nikhil/yt/playback/SleepTimer.kt
+index 836e4f8..5913f00 100644
+--- a/app/src/main/kotlin/com/nikhil/yt/playback/SleepTimer.kt
++++ b/app/src/main/kotlin/com/nikhil/yt/playback/SleepTimer.kt
+@@ -26,6 +26,7 @@ class SleepTimer(
+     private val requestRemoteChange: (SleepTimerState) -> Boolean = { false },
+     private val nowMillis: () -> Long = System::currentTimeMillis,
+     private val elapsedMillis: () -> Long = { System.nanoTime() / 1_000_000L },
++    private val onFinished: () -> Unit = {},
+ ) : Player.Listener {
+     private var sleepTimerJob: Job? = null
+     private var timerId = ""
+@@ -36,6 +37,9 @@ class SleepTimer(
+         private set
+     var pauseWhenSongEnd by mutableStateOf(false)
+         private set
++    /** True from the moment the timer pauses playback until the user starts playback again. */
++    var stoppedByTimer: Boolean = false
++        private set
+     val isActive: Boolean
+         get() = triggerTime != -1L || pauseWhenSongEnd
+ 
+@@ -67,10 +71,17 @@ class SleepTimer(
+         val duration = state.remainingMs.takeIf { state.isActive && !pauseWhenSongEnd && it >= 0 }
+         triggerTime = duration?.let { nowMillis() + it } ?: -1L
+         elapsedDeadline = duration?.let { elapsedMillis() + it } ?: -1L
++        if (state.isActive) stoppedByTimer = false
+         if (execute && duration != null) {
+             val expectedId = timerId
++            val deadline = elapsedDeadline
+             sleepTimerJob = scope.launch {
+-                delay(duration)
++                // Re-check the clock: a single delay() can undershoot or stall while the CPU sleeps.
++                while (true) {
++                    val left = deadline - elapsedMillis()
++                    if (left <= 0L) break
++                    delay(left.coerceAtMost(15_000L))
++                }
+                 if (timerId == expectedId && executesLocally) finish()
+             }
+         }
+@@ -86,7 +97,13 @@ class SleepTimer(
+     private fun finish() {
+         sleepTimerJob = null
+         restore(SleepTimerState())
++        stoppedByTimer = true
+         player.pause()
++        onFinished()
++    }
++
++    override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
++        if (playWhenReady) stoppedByTimer = false
+     }
+ 
+     override fun onMediaItemTransition(
+diff --git a/app/src/main/kotlin/com/nikhil/yt/ui/component/PlayingIndicator.kt b/app/src/main/kotlin/com/nikhil/yt/ui/component/PlayingIndicator.kt
+index e9ed1ed..6d734e4 100644
+--- a/app/src/main/kotlin/com/nikhil/yt/ui/component/PlayingIndicator.kt
++++ b/app/src/main/kotlin/com/nikhil/yt/ui/component/PlayingIndicator.kt
+@@ -23,6 +23,8 @@ import androidx.compose.foundation.layout.width
+ import androidx.compose.material3.Icon
+ import androidx.compose.runtime.Composable
+ import androidx.compose.runtime.LaunchedEffect
++import androidx.compose.runtime.collectAsState
++import androidx.compose.runtime.getValue
+ import androidx.compose.runtime.remember
+ import androidx.compose.ui.Alignment
+ import androidx.compose.ui.Modifier
+@@ -32,6 +34,7 @@ import androidx.compose.ui.graphics.Color
+ import androidx.compose.ui.res.painterResource
+ import androidx.compose.ui.unit.Dp
+ import androidx.compose.ui.unit.dp
++import com.nikhil.yt.LocalPlayerConnection
+ import com.nikhil.yt.R
+ import com.nikhil.yt.constants.ThumbnailCornerRadius
+ import kotlinx.coroutines.delay
+@@ -45,6 +48,7 @@ fun PlayingIndicator(
+     bars: Int = 3,
+     barWidth: Dp = 4.dp,
+     cornerRadius: Dp = ThumbnailCornerRadius,
++    animate: Boolean = true,
+ ) {
+     val animatables =
+         remember {
+@@ -53,15 +57,22 @@ fun PlayingIndicator(
+             }
+         }
+ 
+-    LaunchedEffect(Unit) {
+-        delay(300)
+-        animatables.forEach { animatable ->
+-            launch {
+-                while (true) {
+-                    animatable.animateTo(Random.nextFloat() * 0.9f + 0.1f)
+-                    delay(50)
++    LaunchedEffect(animate) {
++        if (animate) {
++            delay(300)
++            animatables.forEach { animatable ->
++                launch {
++                    while (true) {
++                        animatable.animateTo(Random.nextFloat() * 0.9f + 0.1f)
++                        delay(50)
++                    }
+                 }
+             }
++        } else {
++            // Paused: settle the bars instead of leaving them mid-animation.
++            animatables.forEach { animatable ->
++                launch { animatable.animateTo(0.1f, tween(200)) }
++            }
+         }
+     }
+ 
+@@ -105,9 +116,12 @@ fun PlayingIndicatorBox(
+             modifier = modifier,
+         ) {
+             if (playWhenReady) {
++                val soundPlaying by (LocalPlayerConnection.current?.isSoundPlaying
++                    ?: remember { kotlinx.coroutines.flow.MutableStateFlow(true) }).collectAsState()
+                 PlayingIndicator(
+                     color = color,
+                     modifier = Modifier.height(24.dp),
++                    animate = soundPlaying,
+                 )
+             } else {
+                 Icon(
+diff --git a/app/src/main/kotlin/com/nikhil/yt/ui/player/PlayerActions.kt b/app/src/main/kotlin/com/nikhil/yt/ui/player/PlayerActions.kt
+index add5345..1fd7f2d 100644
+--- a/app/src/main/kotlin/com/nikhil/yt/ui/player/PlayerActions.kt
++++ b/app/src/main/kotlin/com/nikhil/yt/ui/player/PlayerActions.kt
+@@ -106,7 +106,7 @@ internal fun PlayerFooterActions(connection: PlayerConnection, color: Color, onQ
+             PlayerFooterTextAction(stringResource(R.string.queue), R.drawable.queue_music, color, onQueue,
+                 Modifier.align(Alignment.CenterStart).offset(x = queueLeft)
+                     .width((maxWidth / 2 - 24.dp - queueLeft).coerceAtLeast(48.dp)))
+-            IconButton(onClick = { if (sleepTimer.isActive) sleepTimer.clear() else showSleepTimer = true },
++            IconButton(onClick = { showSleepTimer = true },
+                 modifier = Modifier.align(Alignment.Center).size(48.dp)) {
+                 Icon(painterResource(R.drawable.bedtime), stringResource(R.string.sleep_timer),
+                     tint = color.copy(alpha = if (sleepTimer.isActive) 1f else 0.65f))
+@@ -123,6 +123,7 @@ internal fun PlayerFooterActions(connection: PlayerConnection, color: Color, onQ
+         onDismiss = { showSleepTimer = false },
+         onConfirm = { sleepTimer.start(it); showSleepTimer = false },
+         onEndOfSong = { sleepTimer.start(-1); showSleepTimer = false },
++        timer = sleepTimer,
+     )
+ }
+ 
+diff --git a/app/src/main/kotlin/com/nikhil/yt/ui/player/Queue.kt b/app/src/main/kotlin/com/nikhil/yt/ui/player/Queue.kt
+index a1f8047..c15da0b 100644
+--- a/app/src/main/kotlin/com/nikhil/yt/ui/player/Queue.kt
++++ b/app/src/main/kotlin/com/nikhil/yt/ui/player/Queue.kt
+@@ -263,11 +263,7 @@ fun Queue(
+                         mediaMetadata = mediaMetadata,
+                         onExpandQueue = { state.expandSoft() },
+                         onSleepTimerClick = {
+-                            if (sleepTimerEnabled) {
+-                                playerConnection.service.sleepTimer.clear()
+-                            } else {
+-                                showSleepTimerDialog = true
+-                            }
++                            showSleepTimerDialog = true
+                         },
+                         onShowLyrics = onShowLyrics,
+                         onRepeatModeClick = { playerConnection.player.toggleRepeatMode() },
+@@ -300,11 +296,7 @@ fun Queue(
+                         sleepTimerTimeLeft = sleepTimerTimeLeft,
+                         onExpandQueue = { state.expandSoft() },
+                         onSleepTimerClick = {
+-                            if (sleepTimerEnabled) {
+-                                playerConnection.service.sleepTimer.clear()
+-                            } else {
+-                                showSleepTimerDialog = true
+-                            }
++                            showSleepTimerDialog = true
+                         },
+                         onShowLyrics = onShowLyrics,
+                         onMenuClick = {
+@@ -339,11 +331,7 @@ fun Queue(
+                         mediaMetadata = mediaMetadata,
+                         onExpandQueue = { state.expandSoft() },
+                         onSleepTimerClick = {
+-                            if (sleepTimerEnabled) {
+-                                playerConnection.service.sleepTimer.clear()
+-                            } else {
+-                                showSleepTimerDialog = true
+-                            }
++                            showSleepTimerDialog = true
+                         },
+                         onShowLyrics = onShowLyrics
+                     )
+@@ -358,11 +346,7 @@ fun Queue(
+                         sleepTimerTimeLeft = sleepTimerTimeLeft,
+                         onExpandQueue = { state.expandSoft() },
+                         onSleepTimerClick = {
+-                            if (sleepTimerEnabled) {
+-                                playerConnection.service.sleepTimer.clear()
+-                            } else {
+-                                showSleepTimerDialog = true
+-                            }
++                            showSleepTimerDialog = true
+                         },
+                         onShowLyrics = onShowLyrics
+                     )
+@@ -381,7 +365,8 @@ fun Queue(
+                         showSleepTimerDialog = false
+                         playerConnection.service.sleepTimer.start(-1)
+                     },
+-                    initialValue = sleepTimerValue
++                    initialValue = sleepTimerValue,
++                    timer = playerConnection.service.sleepTimer
+                 )
+             }
+         },
+diff --git a/app/src/main/kotlin/com/nikhil/yt/ui/player/SleepTimerDialog.kt b/app/src/main/kotlin/com/nikhil/yt/ui/player/SleepTimerDialog.kt
+index f60545a..7156f94 100644
+--- a/app/src/main/kotlin/com/nikhil/yt/ui/player/SleepTimerDialog.kt
++++ b/app/src/main/kotlin/com/nikhil/yt/ui/player/SleepTimerDialog.kt
+@@ -34,6 +34,9 @@ import androidx.compose.ui.semantics.stateDescription
+ import androidx.compose.ui.text.style.TextOverflow
+ import androidx.compose.ui.unit.dp
+ import com.nikhil.yt.R
++import com.nikhil.yt.playback.SleepTimer
++import com.nikhil.yt.utils.makeTimeString
++import kotlinx.coroutines.delay
+ import kotlin.math.roundToInt
+ 
+ /** Shared by the player and queue, with the same presentation as Connect. */
+@@ -44,7 +47,12 @@ fun SleepTimerDialog(
+     onConfirm: (Int) -> Unit,
+     onEndOfSong: () -> Unit,
+     initialValue: Float = 30f,
++    timer: SleepTimer? = null,
+ ) {
++    // While a timer is running the dialog shows the time left instead of the picker.
++    val timerActive = timer?.isActive == true
++    val openedWhileActive = remember { timerActive }
++    LaunchedEffect(timerActive) { if (openedWhileActive && !timerActive) onDismiss() }
+     var value by rememberSaveable { mutableFloatStateOf(initialValue.coerceIn(5f, 120f)) }
+     val minutes = value.roundToInt()
+     val interaction = remember { MutableInteractionSource() }
+@@ -61,6 +69,9 @@ fun SleepTimerDialog(
+     PlayerModalSheet(onDismiss) {
+         Text(title, style = MaterialTheme.typography.headlineSmall)
+         Spacer(Modifier.height(24.dp))
++        if (timer != null && timerActive) {
++            ActiveSleepTimerContent(timer, onDismiss)
++        } else {
+         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+             AnimatedContent(targetState = minutes, contentAlignment = Alignment.Center,
+                 transitionSpec = {
+@@ -120,5 +131,38 @@ fun SleepTimerDialog(
+             TextButton(onClick = onDismiss) { Text(stringResource(android.R.string.cancel)) }
+             TextButton(onClick = { onConfirm(minutes) }) { Text(stringResource(android.R.string.ok)) }
+         }
++        }
++    }
++}
++
++@Composable
++private fun ActiveSleepTimerContent(timer: SleepTimer, onDismiss: () -> Unit) {
++    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
++    LaunchedEffect(Unit) {
++        while (true) {
++            now = System.currentTimeMillis()
++            delay(500)
++        }
++    }
++    val endOfSong = timer.pauseWhenSongEnd
++    val leftMs = if (endOfSong) timer.player.duration - timer.player.currentPosition
++    else timer.triggerTime - now
++    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
++        Text(stringResource(R.string.sleep_timer_time_left), style = MaterialTheme.typography.labelLarge,
++            color = MaterialTheme.colorScheme.onSurfaceVariant)
++        Spacer(Modifier.height(8.dp))
++        Text(makeTimeString(leftMs.coerceAtLeast(0L)), style = MaterialTheme.typography.displaySmall,
++            maxLines = 1)
++        if (endOfSong) {
++            Spacer(Modifier.height(4.dp))
++            Text(stringResource(R.string.end_of_song), style = MaterialTheme.typography.bodyMedium,
++                color = MaterialTheme.colorScheme.onSurfaceVariant)
++        }
++    }
++    Spacer(Modifier.height(24.dp))
++    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
++        Spacer(Modifier.weight(1f))
++        TextButton(onClick = onDismiss) { Text(stringResource(android.R.string.cancel)) }
++        Button(onClick = { timer.clear() }) { Text(stringResource(R.string.sleep_timer_turn_off)) }
+     }
+ }
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 0d83112..c06b952 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -209,6 +209,8 @@
+     <string name="lyrics_not_found">Lyrics not found</string>
+     <string name="sleep_timer">Sleep timer</string>
+     <string name="end_of_song">End of song</string>
++    <string name="sleep_timer_time_left">Time left</string>
++    <string name="sleep_timer_turn_off">Turn off timer</string>
+     <plurals name="minute">
+         <item quantity="one">1 minute</item>
+         <item quantity="other">%d minutes</item>

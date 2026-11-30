@@ -1,0 +1,394 @@
+diff --git a/app/src/main/kotlin/com/nikhil/yt/utils/ForYouSuggestionEngine.kt b/app/src/main/kotlin/com/nikhil/yt/utils/ForYouSuggestionEngine.kt
+index b84ee76..19fe5e7 100644
+--- a/app/src/main/kotlin/com/nikhil/yt/utils/ForYouSuggestionEngine.kt
++++ b/app/src/main/kotlin/com/nikhil/yt/utils/ForYouSuggestionEngine.kt
+@@ -127,11 +127,7 @@ class ForYouSuggestionEngine @Inject constructor(
+         for (seed in seedSongs) {
+             if (suggestions.size >= MAX_SUGGESTIONS) break
+             try {
+-                val endpoint = YouTube.next(
+-                    WatchEndpoint(videoId = seed.id)
+-                ).getOrNull()?.relatedEndpoint ?: continue
+-
+-                val related = YouTube.related(endpoint).getOrNull() ?: continue
++                val related = YouTube.relatedOfSong(seed.id).getOrNull() ?: continue
+ 
+                 val filtered = related.songs
+                     .filterExplicit(hideExplicit)
+@@ -150,22 +146,16 @@ class ForYouSuggestionEngine @Inject constructor(
+             val likedSeed = likedSongs.shuffled().firstOrNull()
+             if (likedSeed != null) {
+                 try {
+-                    val endpoint = YouTube.next(
+-                        WatchEndpoint(videoId = likedSeed.id)
+-                    ).getOrNull()?.relatedEndpoint
+-
+-                    if (endpoint != null) {
+-                        val related = YouTube.related(endpoint).getOrNull()
+-                        val filtered = related?.songs
+-                            ?.filterExplicit(hideExplicit)
+-                            ?.filterVideo(hideVideo)
+-                            ?.filter { it.id !in seenIds }
+-                            ?.shuffled()
+-                            ?.take(MAX_SUGGESTIONS - suggestions.size)
+-                            ?: emptyList()
+-
+-                        suggestions.addAll(filtered)
+-                    }
++                    val related = YouTube.relatedOfSong(likedSeed.id).getOrNull()
++                    val filtered = related?.songs
++                        ?.filterExplicit(hideExplicit)
++                        ?.filterVideo(hideVideo)
++                        ?.filter { it.id !in seenIds }
++                        ?.shuffled()
++                        ?.take(MAX_SUGGESTIONS - suggestions.size)
++                        ?: emptyList()
++
++                    suggestions.addAll(filtered)
+                 } catch (_: Exception) {}
+             }
+         }
+diff --git a/app/src/main/kotlin/com/nikhil/yt/utils/QuickPicksRecommendationEngine.kt b/app/src/main/kotlin/com/nikhil/yt/utils/QuickPicksRecommendationEngine.kt
+index 11d4769..a550c60 100644
+--- a/app/src/main/kotlin/com/nikhil/yt/utils/QuickPicksRecommendationEngine.kt
++++ b/app/src/main/kotlin/com/nikhil/yt/utils/QuickPicksRecommendationEngine.kt
+@@ -48,7 +48,7 @@ class QuickPicksRecommendationEngine @Inject constructor(private val database: M
+         val permits = Semaphore(3)
+         val charts = async {
+             fetchWithin(4_000) {
+-                YouTube.getChartsPage().getOrNull()?.sections.orEmpty()
++                YouTube.getChartsPage(maxAgeMs = YouTube.FEED_MAX_AGE_MS).getOrNull()?.sections.orEmpty()
+                     .flatMap { section -> section.items.filterIsInstance<SongItem>().mapIndexed { index, song ->
+                         song to (1.0 / (1.0 + (song.chartPosition?.minus(1)?.coerceAtLeast(0) ?: index) / 15.0))
+                     } }
+@@ -57,9 +57,9 @@ class QuickPicksRecommendationEngine @Inject constructor(private val database: M
+         val neighbours = profile.seeds.map { seed ->
+             async {
+                 permits.withPermit {
++                    // Saved related pages are reused, so most seeds need no network at all.
+                     val songs = fetchWithin(3_500) {
+-                        val endpoint = YouTube.next(WatchEndpoint(videoId = seed.track.id)).getOrNull()?.relatedEndpoint
+-                        endpoint?.let { YouTube.related(it).getOrNull()?.songs }.orEmpty()
++                        YouTube.relatedOfSong(seed.track.id).getOrNull()?.songs.orEmpty()
+                     }.orEmpty().distinctBy { it.id }.take(60)
+                     seed to songs
+                 }
+diff --git a/app/src/main/kotlin/com/nikhil/yt/viewmodels/HomeViewModel.kt b/app/src/main/kotlin/com/nikhil/yt/viewmodels/HomeViewModel.kt
+index ef57b96..33b41ef 100644
+--- a/app/src/main/kotlin/com/nikhil/yt/viewmodels/HomeViewModel.kt
++++ b/app/src/main/kotlin/com/nikhil/yt/viewmodels/HomeViewModel.kt
+@@ -307,6 +307,8 @@ class HomeViewModel @Inject constructor(
+                 val hideExplicit = context.dataStore.get(HideExplicitKey, false)
+                 val hideVideo = context.dataStore.get(HideVideoKey, false)
+                 val fromTimeStamp = System.currentTimeMillis() - 86400000 * 7 * 2
++                // Read before the launches below, because the Home feed one resets it.
++                val forceRefresh = forceHomeRefresh
+ 
+                 launch { getQuickPicks() }
+                 launch { loadMoodQuickPicks() }
+@@ -354,7 +356,8 @@ class HomeViewModel @Inject constructor(
+                 }
+ 
+                 launch {
+-                    YouTube.explore().onSuccess { page ->
++                    // New releases change slowly, so a saved copy is used unless the user pulled to refresh.
++                    YouTube.explore(maxAgeMs = if (forceRefresh) 0L else YouTube.FEED_MAX_AGE_MS).onSuccess { page ->
+                         val artists: MutableMap<Int, String> = mutableMapOf()
+                         val favouriteArtists: MutableMap<Int, String> = mutableMapOf()
+                         database.allArtistsByPlayTime().first().let { list ->
+@@ -433,7 +436,7 @@ class HomeViewModel @Inject constructor(
+             val artistJobs = artistSeeds.map { artist ->
+                 async<SimilarRecommendation?> {
+                     val items = mutableListOf<YTItem>()
+-                    YouTube.artist(artist.id).onSuccess { page ->
++                    YouTube.artist(artist.id, maxAgeMs = YouTube.FEED_MAX_AGE_MS).onSuccess { page ->
+                         items += page.sections.getOrNull(page.sections.size - 2)?.items.orEmpty()
+                         items += page.sections.lastOrNull()?.items.orEmpty()
+                     }
+@@ -445,9 +448,7 @@ class HomeViewModel @Inject constructor(
+             }
+             val songJobs = songSeeds.map { song ->
+                 async<SimilarRecommendation?> {
+-                    val endpoint = YouTube.next(WatchEndpoint(videoId = song.id)).getOrNull()?.relatedEndpoint
+-                        ?: return@async null
+-                    val page = YouTube.related(endpoint).getOrNull() ?: return@async null
++                    val page = YouTube.relatedOfSong(song.id).getOrNull() ?: return@async null
+                     SimilarRecommendation(
+                         title = song,
+                         items = (page.songs.shuffled().take(8) +
+diff --git a/innertube/src/main/kotlin/com/nikhil/yt/innertube/RelatedCache.kt b/innertube/src/main/kotlin/com/nikhil/yt/innertube/RelatedCache.kt
+new file mode 100644
+index 0000000..ee05338
+--- /dev/null
++++ b/innertube/src/main/kotlin/com/nikhil/yt/innertube/RelatedCache.kt
+@@ -0,0 +1,34 @@
++package com.nikhil.yt.innertube
++
++/** True while a saved page is still recent enough to be used instead of asking the network. */
++internal fun isFresh(savedAtMs: Long, nowMs: Long, maxAgeMs: Long): Boolean =
++    maxAgeMs > 0 && (nowMs - savedAtMs) in 0 until maxAgeMs
++
++/**
++ * Remembers which "related" page belongs to which song, so the heavy `next` request
++ * is only needed once per song. Keeps the most recently used [limit] songs.
++ */
++internal class RelatedIdMemory(private val limit: Int = 2000) {
++    private val map = LinkedHashMap<String, String>()
++
++    @Synchronized
++    operator fun get(videoId: String): String? = map[videoId]
++
++    @Synchronized
++    fun put(videoId: String, browseId: String) {
++        map.remove(videoId)
++        map[videoId] = browseId
++        while (map.size > limit) map.remove(map.keys.first())
++    }
++
++    @Synchronized
++    fun putAll(entries: Map<String, String>) = entries.forEach { (videoId, browseId) -> put(videoId, browseId) }
++
++    @Synchronized
++    fun remove(videoId: String) {
++        map.remove(videoId)
++    }
++
++    @Synchronized
++    fun snapshot(): Map<String, String> = LinkedHashMap(map)
++}
+diff --git a/innertube/src/main/kotlin/com/nikhil/yt/innertube/YouTube.kt b/innertube/src/main/kotlin/com/nikhil/yt/innertube/YouTube.kt
+index 2138ade..b3cc927 100644
+--- a/innertube/src/main/kotlin/com/nikhil/yt/innertube/YouTube.kt
++++ b/innertube/src/main/kotlin/com/nikhil/yt/innertube/YouTube.kt
+@@ -79,6 +79,9 @@ import kotlinx.serialization.json.jsonArray
+ import kotlinx.serialization.json.jsonPrimitive
+ import java.net.Proxy
+ import java.util.Locale
++import kotlinx.coroutines.async
++import kotlinx.coroutines.launch
++import kotlinx.coroutines.sync.withLock
+ import kotlin.random.Random
+ 
+ 
+@@ -386,8 +389,8 @@ object YouTube {
+         songs
+     }
+ 
+-    suspend fun artist(browseId: String): Result<ArtistPage> = runCatching {
+-        val response = cachedBrowse(WEB_REMIX, browseId)
++    suspend fun artist(browseId: String, maxAgeMs: Long = 0L): Result<ArtistPage> = runCatching {
++        val response = cachedBrowse(WEB_REMIX, browseId, maxAgeMs = maxAgeMs)
+ 
+         ArtistPage(
+             artist = ArtistItem(
+@@ -628,6 +631,8 @@ object YouTube {
+         params: String? = null,
+         continuation: String? = null,
+         setLogin: Boolean = false,
++        // Above 0: a saved page younger than this is used and the network is not asked at all.
++        maxAgeMs: Long = 0L,
+     ): BrowseResponse = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+         val key = java.security.MessageDigest.getInstance("SHA-256")
+             .digest(homeCacheJson.encodeToString(listOf(client.clientId.toString(), browseId, params, continuation, setLogin.toString())).toByteArray())
+@@ -638,6 +643,10 @@ object YouTube {
+                 homeCacheJson.decodeFromString<BrowseResponse>(it.readText())
+             } ?: throw java.io.IOException("This page has not been saved for offline use")
+         }
++        if (file != null && file.isFile && isFresh(file.lastModified(), System.currentTimeMillis(), maxAgeMs)) {
++            runCatching { homeCacheJson.decodeFromString<BrowseResponse>(file.readText()) }
++                .getOrNull()?.let { return@withContext it }
++        }
+         try {
+             val text = innerTube.browse(client, browseId, params, continuation, setLogin).bodyAsText()
+             val response = homeCacheJson.decodeFromString<BrowseResponse>(text)
+@@ -842,8 +851,8 @@ object YouTube {
+         )
+     }
+ 
+-    suspend fun explore(): Result<ExplorePage> = runCatching {
+-        val response = cachedBrowse(WEB_REMIX, browseId = "FEmusic_explore")
++    suspend fun explore(maxAgeMs: Long = 0L): Result<ExplorePage> = runCatching {
++        val response = cachedBrowse(WEB_REMIX, browseId = "FEmusic_explore", maxAgeMs = maxAgeMs)
+         ExplorePage(
+             newReleaseAlbums = response.contents?.singleColumnBrowseResultsRenderer?.tabs?.firstOrNull()?.tabRenderer?.content?.sectionListRenderer?.contents?.find {
+                 it.musicCarouselShelfRenderer?.header?.musicCarouselShelfBasicHeaderRenderer?.moreContentButton?.buttonRenderer?.navigationEndpoint?.browseEndpoint?.browseId == "FEmusic_new_releases_albums"
+@@ -1063,12 +1072,13 @@ object YouTube {
+         )
+     }
+ 
+-    suspend fun getChartsPage(continuation: String? = null): Result<ChartsPage> = runCatching {
++    suspend fun getChartsPage(continuation: String? = null, maxAgeMs: Long = 0L): Result<ChartsPage> = runCatching {
+         val response = cachedBrowse(
+             client = WEB_REMIX,
+             browseId = "FEmusic_charts",
+             params = "ggMGCgQIgAQ%3D",
+-            continuation = continuation
++            continuation = continuation,
++            maxAgeMs = maxAgeMs,
+         )
+ 
+         val sections = mutableListOf<ChartsPage.ChartSection>()
+@@ -1396,8 +1406,90 @@ object YouTube {
+         response.contents?.sectionListRenderer?.contents?.firstOrNull()?.musicDescriptionShelfRenderer?.description?.runs?.firstOrNull()?.text
+     }
+ 
+-    suspend fun related(endpoint: BrowseEndpoint): Result<RelatedPage> = runCatching {
+-        val response = cachedBrowse(WEB_REMIX, endpoint.browseId)
++    // How long a saved Home-style page may be reused without asking the network.
++    const val FEED_MAX_AGE_MS = 6 * 60 * 60 * 1000L
++    const val RELATED_MAX_AGE_MS = 24 * 60 * 60 * 1000L
++
++    private val relatedIds = RelatedIdMemory()
++    @Volatile private var relatedIdsLoaded = false
++    private val relatedLock = kotlinx.coroutines.sync.Mutex()
++    private val relatedInFlight = HashMap<String, kotlinx.coroutines.Deferred<Result<RelatedPage>>>()
++    private val relatedScope = kotlinx.coroutines.CoroutineScope(
++        kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO,
++    )
++    @Volatile private var relatedSaveJob: kotlinx.coroutines.Job? = null
++
++    private fun relatedIdsFile(): File? = homeCacheDir?.resolve("related_endpoints.json")
++
++    private fun loadRelatedIds() {
++        if (relatedIdsLoaded) return
++        val file = relatedIdsFile() ?: return
++        synchronized(relatedIds) {
++            if (relatedIdsLoaded) return
++            runCatching {
++                if (file.isFile) relatedIds.putAll(homeCacheJson.decodeFromString<Map<String, String>>(file.readText()))
++            }
++            relatedIdsLoaded = true
++        }
++    }
++
++    // Saved a moment after the last change, so a burst of new songs writes the file once.
++    private fun scheduleRelatedIdsSave() {
++        relatedSaveJob?.cancel()
++        relatedSaveJob = relatedScope.launch {
++            kotlinx.coroutines.delay(2_000)
++            val file = relatedIdsFile() ?: return@launch
++            runCatching {
++                file.parentFile?.mkdirs()
++                val snapshot: Map<String, String> = relatedIds.snapshot()
++                val tmp = File.createTempFile("related", ".tmp", file.parentFile)
++                tmp.writeText(homeCacheJson.encodeToString(snapshot))
++                java.nio.file.Files.move(tmp.toPath(), file.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
++            }
++        }
++    }
++
++    private suspend fun loadRelated(videoId: String, maxAgeMs: Long): Result<RelatedPage> {
++        loadRelatedIds()
++        relatedIds[videoId]?.let { remembered ->
++            val page = related(BrowseEndpoint(browseId = remembered), maxAgeMs)
++            val failure = page.exceptionOrNull()
++            // No connection is not a reason to forget the page id. Anything else may mean it is out of date.
++            if (failure == null || failure is java.io.IOException) return page
++            relatedIds.remove(videoId)
++        }
++        return runCatching {
++            val browseId = next(WatchEndpoint(videoId = videoId)).getOrThrow().relatedEndpoint?.browseId
++                ?: error("No related page for $videoId")
++            relatedIds.put(videoId, browseId)
++            scheduleRelatedIdsSave()
++            related(BrowseEndpoint(browseId = browseId), maxAgeMs).getOrThrow()
++        }
++    }
++
++    /**
++     * The related page of a song (songs, albums, artists, playlists), with the heavy `next` request
++     * skipped for songs seen before and a saved page reused for [maxAgeMs].
++     * Callers that ask for the same song at the same time share one request, and the request
++     * is finished and saved even if a caller gives up waiting.
++     */
++    suspend fun relatedOfSong(videoId: String, maxAgeMs: Long = RELATED_MAX_AGE_MS): Result<RelatedPage> {
++        val request = relatedLock.withLock {
++            relatedInFlight.getOrPut(videoId) {
++                relatedScope.async {
++                    try {
++                        loadRelated(videoId, maxAgeMs)
++                    } finally {
++                        relatedLock.withLock { relatedInFlight.remove(videoId) }
++                    }
++                }
++            }
++        }
++        return request.await()
++    }
++
++    suspend fun related(endpoint: BrowseEndpoint, maxAgeMs: Long = 0L): Result<RelatedPage> = runCatching {
++        val response = cachedBrowse(WEB_REMIX, endpoint.browseId, maxAgeMs = maxAgeMs)
+         val songs = mutableListOf<SongItem>()
+         val albums = mutableListOf<AlbumItem>()
+         val artists = mutableListOf<ArtistItem>()
+diff --git a/innertube/src/test/kotlin/com/nikhil/yt/innertube/RelatedCacheTest.kt b/innertube/src/test/kotlin/com/nikhil/yt/innertube/RelatedCacheTest.kt
+new file mode 100644
+index 0000000..ba711a1
+--- /dev/null
++++ b/innertube/src/test/kotlin/com/nikhil/yt/innertube/RelatedCacheTest.kt
+@@ -0,0 +1,65 @@
++package com.nikhil.yt.innertube
++
++import org.junit.Assert.*
++import org.junit.Test
++
++class RelatedCacheTest {
++    private val hour = 3_600_000L
++
++    @Test fun aRecentPageIsFreshAndAnOldOneIsNot() {
++        assertTrue(isFresh(savedAtMs = 0, nowMs = hour - 1, maxAgeMs = hour))
++        assertFalse(isFresh(savedAtMs = 0, nowMs = hour, maxAgeMs = hour))
++        assertFalse(isFresh(savedAtMs = 0, nowMs = 5 * hour, maxAgeMs = hour))
++    }
++
++    @Test fun noMaxAgeMeansAlwaysAskTheNetwork() {
++        assertFalse(isFresh(savedAtMs = 100, nowMs = 100, maxAgeMs = 0))
++    }
++
++    @Test fun aPageSavedInTheFutureIsNotTrusted() {
++        assertFalse(isFresh(savedAtMs = 2 * hour, nowMs = hour, maxAgeMs = 24 * hour))
++    }
++
++    @Test fun rememberedPageIdIsReturnedAndCanBeForgotten() {
++        val memory = RelatedIdMemory()
++        assertNull(memory["song"])
++        memory.put("song", "MPTR1")
++        assertEquals("MPTR1", memory["song"])
++        memory.remove("song")
++        assertNull(memory["song"])
++    }
++
++    @Test fun theOldestSongIsDroppedWhenTheLimitIsReached() {
++        val memory = RelatedIdMemory(limit = 2)
++        memory.put("a", "1")
++        memory.put("b", "2")
++        memory.put("c", "3")
++        assertNull(memory["a"])
++        assertEquals("2", memory["b"])
++        assertEquals("3", memory["c"])
++    }
++
++    @Test fun puttingASongAgainMakesItTheNewest() {
++        val memory = RelatedIdMemory(limit = 2)
++        memory.put("a", "1")
++        memory.put("b", "2")
++        memory.put("a", "1")
++        memory.put("c", "3")
++        assertEquals("1", memory["a"])
++        assertNull(memory["b"])
++    }
++
++    @Test fun snapshotIsACopy() {
++        val memory = RelatedIdMemory()
++        memory.put("a", "1")
++        val snapshot = memory.snapshot()
++        memory.put("b", "2")
++        assertEquals(mapOf("a" to "1"), snapshot)
++    }
++
++    @Test fun loadedEntriesRespectTheLimit() {
++        val memory = RelatedIdMemory(limit = 2)
++        memory.putAll(linkedMapOf("a" to "1", "b" to "2", "c" to "3"))
++        assertEquals(mapOf("b" to "2", "c" to "3"), memory.snapshot())
++    }
++}

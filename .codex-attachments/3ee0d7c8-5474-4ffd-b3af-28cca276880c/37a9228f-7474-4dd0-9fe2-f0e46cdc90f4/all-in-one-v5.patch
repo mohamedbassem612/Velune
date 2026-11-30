@@ -1,0 +1,677 @@
+diff --git a/app/src/main/kotlin/com/nikhil/yt/MainActivity.kt b/app/src/main/kotlin/com/nikhil/yt/MainActivity.kt
+index e270798..cba6c6e 100644
+--- a/app/src/main/kotlin/com/nikhil/yt/MainActivity.kt
++++ b/app/src/main/kotlin/com/nikhil/yt/MainActivity.kt
+@@ -648,7 +648,7 @@ class MainActivity : ComponentActivity() {
+                                 val result = imageLoader.execute(
+                                     ImageRequest
+                                         .Builder(this@MainActivity)
+-                                        .data(song.thumbnailUrl)
++                                        .data(com.nikhil.yt.utils.songArtworkModel(song.id, song.thumbnailUrl))
+                                         .allowHardware(false)
+                                         .build(),
+                                 )
+diff --git a/app/src/main/kotlin/com/nikhil/yt/playback/DownloadUtil.kt b/app/src/main/kotlin/com/nikhil/yt/playback/DownloadUtil.kt
+index 3c13160..f279343 100644
+--- a/app/src/main/kotlin/com/nikhil/yt/playback/DownloadUtil.kt
++++ b/app/src/main/kotlin/com/nikhil/yt/playback/DownloadUtil.kt
+@@ -230,8 +230,7 @@ constructor(
+                                 try {
+                                     val song = database.getSongsByIds(listOf(download.request.id)).firstOrNull() ?: return@launch
+                                     song.song.thumbnailUrl?.let { url ->
+-                                        coil3.SingletonImageLoader.get(appContext).execute(
+-                                            coil3.request.ImageRequest.Builder(appContext).data(url).build())
++                                        com.nikhil.yt.utils.CoverStore.saveFromUrl(appContext, song.song.id, url)
+                                     }
+                                     if (database.lyrics(song.song.id).first() == null) {
+                                         val text = lyricsHelper.getLyrics(song.toMediaMetadata())
+diff --git a/app/src/main/kotlin/com/nikhil/yt/playback/Mp3Converter.kt b/app/src/main/kotlin/com/nikhil/yt/playback/Mp3Converter.kt
+index 67a54ab..9150a86 100644
+--- a/app/src/main/kotlin/com/nikhil/yt/playback/Mp3Converter.kt
++++ b/app/src/main/kotlin/com/nikhil/yt/playback/Mp3Converter.kt
+@@ -94,7 +94,8 @@ constructor(
+             val albumArtist = (albumInfo?.artists ?: song?.artists)?.firstOrNull()?.name.orEmpty()
+             val year = song?.song?.year ?: albumInfo?.album?.year ?: song?.album?.year
+             val coverUrl = song?.song?.thumbnailUrl ?: albumInfo?.album?.thumbnailUrl
+-            val hasCover = coverUrl?.let { downloadCover(it, cover) } == true
++            val hasCover = com.nikhil.yt.utils.CoverStore.localBytes(context, id, null)?.let { writeCover(it, cover) } == true ||
++                coverUrl?.let { downloadCover(it, cover) } == true
+             val info = TrackInfo(title, artist, album, albumArtist, year)
+ 
+             var ok = runFfmpeg(input, if (hasCover) cover else null, output, info)
+@@ -158,18 +159,23 @@ constructor(
+                 }
+             }.getOrNull() ?: continue
+ 
+-            val bitmap = runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }.getOrNull() ?: continue
+-            val square = toSquare(bitmap)
+-            val saved = runCatching {
+-                target.outputStream().use { square.compress(Bitmap.CompressFormat.JPEG, COVER_QUALITY, it) }
+-            }.getOrDefault(false)
+-            if (square !== bitmap) bitmap.recycle()
+-            square.recycle()
+-            if (saved && target.length() > 0L) return true
++            if (writeCover(bytes, target)) return true
+         }
+         return false
+     }
+ 
++    /** Decodes cover bytes, makes them square and writes the JPEG that goes inside the mp3. */
++    private fun writeCover(bytes: ByteArray, target: File): Boolean {
++        val bitmap = runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }.getOrNull() ?: return false
++        val square = toSquare(bitmap)
++        val saved = runCatching {
++            target.outputStream().use { square.compress(Bitmap.CompressFormat.JPEG, COVER_QUALITY, it) }
++        }.getOrDefault(false)
++        if (square !== bitmap) bitmap.recycle()
++        square.recycle()
++        return saved && target.length() > 0L
++    }
++
+     // Google image links end with the size, for example "=w544-h544-l90-rj"
+     private fun biggerCoverUrl(url: String): String =
+         COVER_SIZE_REGEX.replace(url, "=w$COVER_SIZE-h$COVER_SIZE-l90-rj")
+diff --git a/app/src/main/kotlin/com/nikhil/yt/playback/MusicService.kt b/app/src/main/kotlin/com/nikhil/yt/playback/MusicService.kt
+index c35a230..2500089 100644
+--- a/app/src/main/kotlin/com/nikhil/yt/playback/MusicService.kt
++++ b/app/src/main/kotlin/com/nikhil/yt/playback/MusicService.kt
+@@ -4150,7 +4150,8 @@ class MusicService :
+                 title = currentMetadata?.title ?: "Not Playing",
+                 artist = currentMetadata?.artists?.joinToString(", ") { it.name } ?: "Velune",
+                 isPlaying = isPlaying,
+-                thumbnailUrl = currentMetadata?.thumbnailUrl
++                thumbnailUrl = currentMetadata?.thumbnailUrl,
++                songId = currentMetadata?.id
+             )
+ 
+ 
+diff --git a/app/src/main/kotlin/com/nikhil/yt/ui/component/Lyrics.kt b/app/src/main/kotlin/com/nikhil/yt/ui/component/Lyrics.kt
+index 176dd35..c161f8d 100644
+--- a/app/src/main/kotlin/com/nikhil/yt/ui/component/Lyrics.kt
++++ b/app/src/main/kotlin/com/nikhil/yt/ui/component/Lyrics.kt
+@@ -2367,8 +2367,8 @@ fun Lyrics(
+             if (coverUrl != null) {
+                 withContext(Dispatchers.IO) {
+                     try {
+-                        val loader = ImageLoader(context)
+-                        val req = ImageRequest.Builder(context).data(coverUrl).allowHardware(false).build()
++                        val loader = coil3.SingletonImageLoader.get(context)
++                        val req = ImageRequest.Builder(context).data(com.nikhil.yt.utils.songArtworkModel(mediaMetadata?.id, coverUrl)).allowHardware(false).build()
+                         val result = loader.execute(req)
+                         val bmp = result.image?.toBitmap()
+                         if (bmp != null) {
+diff --git a/app/src/main/kotlin/com/nikhil/yt/ui/component/LyricsImageCard.kt b/app/src/main/kotlin/com/nikhil/yt/ui/component/LyricsImageCard.kt
+index 3b740d0..5c88a05 100644
+--- a/app/src/main/kotlin/com/nikhil/yt/ui/component/LyricsImageCard.kt
++++ b/app/src/main/kotlin/com/nikhil/yt/ui/component/LyricsImageCard.kt
+@@ -165,7 +165,7 @@ fun LyricsImageCard(
+ 
+     val artworkPainter = rememberAsyncImagePainter(
+         ImageRequest.Builder(context)
+-            .data(mediaMetadata.thumbnailUrl)
++            .data(com.nikhil.yt.utils.songArtworkModel(mediaMetadata.id, mediaMetadata.thumbnailUrl))
+             .crossfade(true)
+             .build()
+     )
+diff --git a/app/src/main/kotlin/com/nikhil/yt/ui/menu/YouTubePlaylistMenu.kt b/app/src/main/kotlin/com/nikhil/yt/ui/menu/YouTubePlaylistMenu.kt
+index b5f0b14..e328a1c 100644
+--- a/app/src/main/kotlin/com/nikhil/yt/ui/menu/YouTubePlaylistMenu.kt
++++ b/app/src/main/kotlin/com/nikhil/yt/ui/menu/YouTubePlaylistMenu.kt
+@@ -315,7 +315,7 @@ fun YouTubePlaylistMenu(
+                             modifier = Modifier.size(ListThumbnailSize),
+                         ) {
+                             AsyncImage(
+-                                model = song.thumbnailUrl,
++                                model = com.nikhil.yt.utils.songArtworkModel(song.id, song.thumbnailUrl),
+                                 contentDescription = null,
+                                 modifier = Modifier
+                                     .fillMaxSize()
+diff --git a/app/src/main/kotlin/com/nikhil/yt/ui/menu/YouTubeSongMenu.kt b/app/src/main/kotlin/com/nikhil/yt/ui/menu/YouTubeSongMenu.kt
+index 841b089..fbe887d 100644
+--- a/app/src/main/kotlin/com/nikhil/yt/ui/menu/YouTubeSongMenu.kt
++++ b/app/src/main/kotlin/com/nikhil/yt/ui/menu/YouTubeSongMenu.kt
+@@ -239,7 +239,7 @@ fun YouTubeSongMenu(
+                     .clip(RoundedCornerShape(ThumbnailCornerRadius))
+             ) {
+                 AsyncImage(
+-                    model = song.thumbnail,
++                    model = com.nikhil.yt.utils.songArtworkModel(song.id, song.thumbnail),
+                     contentDescription = null,
+                     modifier = Modifier
+                         .fillMaxWidth()
+diff --git a/app/src/main/kotlin/com/nikhil/yt/ui/player/LyricsScreen.kt b/app/src/main/kotlin/com/nikhil/yt/ui/player/LyricsScreen.kt
+index f1fca29..615df49 100644
+--- a/app/src/main/kotlin/com/nikhil/yt/ui/player/LyricsScreen.kt
++++ b/app/src/main/kotlin/com/nikhil/yt/ui/player/LyricsScreen.kt
+@@ -218,7 +218,7 @@ fun LyricsScreen(
+                     gradientColors = cachedColors
+                 } else {
+                     val request = ImageRequest.Builder(context)
+-                        .data(mediaMetadata.thumbnailUrl)
++                        .data(com.nikhil.yt.utils.songArtworkModel(mediaMetadata.id, mediaMetadata.thumbnailUrl))
+                         .size(Size(PlayerColorExtractor.Config.IMAGE_SIZE, PlayerColorExtractor.Config.IMAGE_SIZE))
+                         .allowHardware(false)
+                         .memoryCacheKey("gradient_${mediaMetadata.id}")
+diff --git a/app/src/main/kotlin/com/nikhil/yt/ui/player/MiniPlayer.kt b/app/src/main/kotlin/com/nikhil/yt/ui/player/MiniPlayer.kt
+index 08c22a8..4079b73 100644
+--- a/app/src/main/kotlin/com/nikhil/yt/ui/player/MiniPlayer.kt
++++ b/app/src/main/kotlin/com/nikhil/yt/ui/player/MiniPlayer.kt
+@@ -169,7 +169,7 @@ private fun YtMusicMiniPlayerContent(
+             verticalAlignment = Alignment.CenterVertically
+         ) {
+             AsyncImage(
+-                model = mediaMetadata?.thumbnailUrl,
++                model = mediaMetadata?.let { com.nikhil.yt.utils.SongCover(it.id, it.thumbnailUrl) },
+                 contentDescription = null,
+                 contentScale = ContentScale.Crop,
+                 modifier = Modifier
+@@ -390,7 +390,7 @@ private fun LegacyMiniMediaInfo(
+                 .clip(RoundedCornerShape(ThumbnailCornerRadius))
+         ) {
+             AsyncImage(
+-                model = mediaMetadata.thumbnailUrl,
++                model = com.nikhil.yt.utils.SongCover(mediaMetadata.id, mediaMetadata.thumbnailUrl),
+                 contentDescription = null,
+                 contentScale = ContentScale.FillBounds,
+                 modifier = Modifier
+@@ -406,7 +406,7 @@ private fun LegacyMiniMediaInfo(
+             )
+ 
+             AsyncImage(
+-                model = mediaMetadata.thumbnailUrl,
++                model = com.nikhil.yt.utils.SongCover(mediaMetadata.id, mediaMetadata.thumbnailUrl),
+                 contentDescription = null,
+                 contentScale = if (cropThumbnailToSquare) ContentScale.Crop else ContentScale.Fit,
+                 modifier = Modifier
+@@ -515,7 +515,7 @@ private fun FloatingMiniPlayerContent(
+             )
+ 
+             coil3.compose.AsyncImage(
+-                model = mediaMetadata?.thumbnailUrl,
++                model = mediaMetadata?.let { com.nikhil.yt.utils.SongCover(it.id, it.thumbnailUrl) },
+                 contentDescription = null,
+                 contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                 modifier = Modifier
+diff --git a/app/src/main/kotlin/com/nikhil/yt/ui/player/Player.kt b/app/src/main/kotlin/com/nikhil/yt/ui/player/Player.kt
+index b723594..d3644aa 100644
+--- a/app/src/main/kotlin/com/nikhil/yt/ui/player/Player.kt
++++ b/app/src/main/kotlin/com/nikhil/yt/ui/player/Player.kt
+@@ -271,7 +271,7 @@ fun LegacyBottomSheetPlayer(
+                     gradientColors = cachedColors
+                 } else {
+                     val request = ImageRequest.Builder(context)
+-                        .data(currentMetadata.thumbnailUrl)
++                        .data(com.nikhil.yt.utils.songArtworkModel(currentMetadata.id, currentMetadata.thumbnailUrl))
+                         .size(
+                             PlayerColorExtractor.Config.IMAGE_SIZE,
+                             PlayerColorExtractor.Config.IMAGE_SIZE
+@@ -857,7 +857,7 @@ private fun MetroPlayerContent(
+             val coverSize = minOf(maxWidth, maxHeight)
+             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                 coil3.compose.AsyncImage(
+-                    model = mediaMetadata.thumbnailUrl?.toHighResThumbnail(),
++                    model = com.nikhil.yt.utils.SongCover(mediaMetadata.id, mediaMetadata.thumbnailUrl?.toHighResThumbnail()),
+                     contentDescription = null,
+                     contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                     modifier = Modifier.size(coverSize).clip(RoundedCornerShape(16.dp))
+diff --git a/app/src/main/kotlin/com/nikhil/yt/ui/player/PlayerComponents.kt b/app/src/main/kotlin/com/nikhil/yt/ui/player/PlayerComponents.kt
+index 8347edb..ae94b5b 100644
+--- a/app/src/main/kotlin/com/nikhil/yt/ui/player/PlayerComponents.kt
++++ b/app/src/main/kotlin/com/nikhil/yt/ui/player/PlayerComponents.kt
+@@ -1308,16 +1308,16 @@ fun PlayerBackground(
+         when (playerBackground) {
+             PlayerBackgroundStyle.BLUR -> {
+                 AnimatedContent(
+-                    targetState = mediaMetadata?.thumbnailUrl,
++                    targetState = mediaMetadata?.let { com.nikhil.yt.utils.SongCover(it.id, it.thumbnailUrl) },
+                     transitionSpec = {
+                         fadeIn(tween(1000)) togetherWith fadeOut(tween(1000))
+                     },
+                     label = ""
+-                ) { thumbnailUrl ->
+-                    if (thumbnailUrl != null) {
++                ) { cover ->
++                    if (cover?.url != null) {
+                         Box(modifier = Modifier.fillMaxSize()) {
+                             AsyncImage(
+-                                model = thumbnailUrl,
++                                model = cover,
+                                 contentDescription = "Blurred background",
+                                 contentScale = ContentScale.Crop,
+                                 modifier = Modifier.fillMaxSize().let {
+@@ -1409,16 +1409,16 @@ fun PlayerBackground(
+ 
+             PlayerBackgroundStyle.BLUR_GRADIENT -> {
+                 AnimatedContent(
+-                    targetState = mediaMetadata?.thumbnailUrl,
++                    targetState = mediaMetadata?.let { com.nikhil.yt.utils.SongCover(it.id, it.thumbnailUrl) },
+                     transitionSpec = {
+                         fadeIn(tween(1000)) togetherWith fadeOut(tween(1000))
+                     },
+                     label = ""
+-                ) { thumbnailUrl ->
+-                    if (thumbnailUrl != null) {
++                ) { cover ->
++                    if (cover?.url != null) {
+                         Box(modifier = Modifier.fillMaxSize()) {
+                             AsyncImage(
+-                                model = thumbnailUrl,
++                                model = cover,
+                                 contentDescription = "Blurred background",
+                                 contentScale = ContentScale.Crop,
+                                 modifier = Modifier.fillMaxSize().let {
+diff --git a/app/src/main/kotlin/com/nikhil/yt/ui/player/QueueComponents.kt b/app/src/main/kotlin/com/nikhil/yt/ui/player/QueueComponents.kt
+index a35bf5e..eeaed1d 100644
+--- a/app/src/main/kotlin/com/nikhil/yt/ui/player/QueueComponents.kt
++++ b/app/src/main/kotlin/com/nikhil/yt/ui/player/QueueComponents.kt
+@@ -125,7 +125,7 @@ fun CurrentSongHeader(
+         ) {
+             // Album art thumbnail
+             AsyncImage(
+-                model = mediaMetadata?.thumbnailUrl,
++                model = mediaMetadata?.let { com.nikhil.yt.utils.SongCover(it.id, it.thumbnailUrl) },
+                 contentDescription = null,
+                 contentScale = ContentScale.Crop,
+                 modifier = Modifier
+diff --git a/app/src/main/kotlin/com/nikhil/yt/ui/player/Thumbnail.kt b/app/src/main/kotlin/com/nikhil/yt/ui/player/Thumbnail.kt
+index d5b6ab0..761353d 100644
+--- a/app/src/main/kotlin/com/nikhil/yt/ui/player/Thumbnail.kt
++++ b/app/src/main/kotlin/com/nikhil/yt/ui/player/Thumbnail.kt
+@@ -655,7 +655,7 @@ fun Thumbnail(
+                                         val fallbackCanvasUrl = canvasArtwork?.videoUrl
+                                         
+                                         AsyncImage(
+-                                            model = item.mediaMetadata.artworkUri?.toString()?.toHighResThumbnail(),
++                                            model = com.nikhil.yt.utils.songArtworkModel(item.mediaId, item.mediaMetadata.artworkUri?.toString()?.toHighResThumbnail()),
+                                             contentDescription = null,
+                                             contentScale = ContentScale.FillBounds,
+                                             modifier = Modifier
+@@ -668,7 +668,7 @@ fun Thumbnail(
+                                         )
+ 
+                                         AsyncImage(
+-                                            model = item.mediaMetadata.artworkUri?.toString()?.toHighResThumbnail(),
++                                            model = com.nikhil.yt.utils.songArtworkModel(item.mediaId, item.mediaMetadata.artworkUri?.toString()?.toHighResThumbnail()),
+                                             contentDescription = null,
+                                             contentScale = if (cropThumbnailToSquare) ContentScale.Crop else ContentScale.Fit,
+                                             modifier = Modifier
+diff --git a/app/src/main/kotlin/com/nikhil/yt/ui/screens/HomeScreenComponents.kt b/app/src/main/kotlin/com/nikhil/yt/ui/screens/HomeScreenComponents.kt
+index 267053e..d3e1de5 100644
+--- a/app/src/main/kotlin/com/nikhil/yt/ui/screens/HomeScreenComponents.kt
++++ b/app/src/main/kotlin/com/nikhil/yt/ui/screens/HomeScreenComponents.kt
+@@ -182,6 +182,7 @@ fun QuickPicksSection(
+         ) {
+             com.nikhil.yt.ui.component.RetryAsyncImage(
+                 url = song.song.thumbnailUrl?.toHighResThumbnail(),
++                songId = song.id,
+                 contentScale = ContentScale.Crop,
+                 modifier = Modifier.fillMaxSize()
+             )
+@@ -800,7 +801,7 @@ fun SimilarRecommendationsTitle(
+                 val shape = if (recommendation.title is Artist) CircleShape 
+                     else RoundedCornerShape(ThumbnailCornerRadius)
+                 AsyncImage(
+-                    model = thumbnailUrl,
++                    model = com.nikhil.yt.utils.songArtworkModel((recommendation.title as? Song)?.id, thumbnailUrl),
+                     contentDescription = null,
+                     modifier = Modifier
+                         .size(ListThumbnailSize)
+diff --git a/app/src/main/kotlin/com/nikhil/yt/ui/screens/StatsScreen.kt b/app/src/main/kotlin/com/nikhil/yt/ui/screens/StatsScreen.kt
+index fd7a816..2a41164 100644
+--- a/app/src/main/kotlin/com/nikhil/yt/ui/screens/StatsScreen.kt
++++ b/app/src/main/kotlin/com/nikhil/yt/ui/screens/StatsScreen.kt
+@@ -718,6 +718,7 @@ fun StatsHighlightsSection(
+                 mainText = topSong.title,
+                 subText = "${topSong.songCountListened} plays • ${makeTimeString(topSong.timeListened)}",
+                 imageUrl = topSong.thumbnailUrl,
++                songId = topSong.id,
+                 onClick = { /* Navigate to player or something? For now just no-op or maybe play? */ }
+             )
+         }
+@@ -730,7 +731,8 @@ fun StatsHighlightCard(
+     mainText: String,
+     subText: String,
+     imageUrl: String?,
+-    onClick: () -> Unit
++    onClick: () -> Unit,
++    songId: String? = null,
+ ) {
+     Card(
+         modifier = Modifier
+@@ -749,7 +751,7 @@ fun StatsHighlightCard(
+             horizontalArrangement = Arrangement.spacedBy(16.dp)
+         ) {
+             AsyncImage(
+-                model = imageUrl,
++                model = com.nikhil.yt.utils.songArtworkModel(songId, imageUrl),
+                 contentDescription = null,
+                 contentScale = ContentScale.Crop,
+                 modifier = Modifier
+diff --git a/app/src/main/kotlin/com/nikhil/yt/ui/screens/YearInMusicScreen.kt b/app/src/main/kotlin/com/nikhil/yt/ui/screens/YearInMusicScreen.kt
+index c729d00..7cbc70e 100644
+--- a/app/src/main/kotlin/com/nikhil/yt/ui/screens/YearInMusicScreen.kt
++++ b/app/src/main/kotlin/com/nikhil/yt/ui/screens/YearInMusicScreen.kt
+@@ -1300,7 +1300,7 @@ private fun PremiumTopSongStoryCard(
+     onClick: () -> Unit,
+     onLongClick: () -> Unit
+ ) {
+-    val imageModel = rememberShareSafeImageRequest(song.thumbnailUrl)
++    val imageModel = rememberShareSafeImageRequest(com.nikhil.yt.utils.songArtworkModel(song.id, song.thumbnailUrl))
+ 
+     Box(
+         modifier = Modifier
+diff --git a/app/src/main/kotlin/com/nikhil/yt/ui/screens/playlist/AutoPlaylistScreen.kt b/app/src/main/kotlin/com/nikhil/yt/ui/screens/playlist/AutoPlaylistScreen.kt
+index 38a2460..34f1c73 100644
+--- a/app/src/main/kotlin/com/nikhil/yt/ui/screens/playlist/AutoPlaylistScreen.kt
++++ b/app/src/main/kotlin/com/nikhil/yt/ui/screens/playlist/AutoPlaylistScreen.kt
+@@ -303,7 +303,7 @@ fun AutoPlaylistScreen(
+         val thumbnailUrl = songs?.firstOrNull()?.song?.thumbnailUrl
+         if (thumbnailUrl != null) {
+             val request = ImageRequest.Builder(context)
+-                .data(thumbnailUrl)
++                .data(com.nikhil.yt.utils.songArtworkModel(songs?.firstOrNull()?.song?.id, thumbnailUrl))
+                 .size(PlayerColorExtractor.Config.IMAGE_SIZE, PlayerColorExtractor.Config.IMAGE_SIZE)
+                 .allowHardware(false)
+                 .build()
+@@ -517,7 +517,7 @@ fun AutoPlaylistScreen(
+                                         )
+                                 ) {
+                                     AsyncImage(
+-                                        model = songs.orEmpty().firstOrNull()?.song?.thumbnailUrl,
++                                        model = songs.orEmpty().firstOrNull()?.song?.let { com.nikhil.yt.utils.songArtworkModel(it.id, it.thumbnailUrl) },
+                                         contentDescription = null,
+                                         contentScale = ContentScale.Crop,
+                                         modifier = Modifier
+diff --git a/app/src/main/kotlin/com/nikhil/yt/ui/screens/playlist/CachePlaylistScreen.kt b/app/src/main/kotlin/com/nikhil/yt/ui/screens/playlist/CachePlaylistScreen.kt
+index cbb874b..da53cbe 100644
+--- a/app/src/main/kotlin/com/nikhil/yt/ui/screens/playlist/CachePlaylistScreen.kt
++++ b/app/src/main/kotlin/com/nikhil/yt/ui/screens/playlist/CachePlaylistScreen.kt
+@@ -209,7 +209,7 @@ fun CachePlaylistScreen(
+         val thumbnailUrl = cachedSongs.firstOrNull()?.thumbnailUrl
+         if (thumbnailUrl != null) {
+             val request = ImageRequest.Builder(context)
+-                .data(thumbnailUrl)
++                .data(com.nikhil.yt.utils.songArtworkModel(cachedSongs.firstOrNull()?.id, thumbnailUrl))
+                 .size(PlayerColorExtractor.Config.IMAGE_SIZE, PlayerColorExtractor.Config.IMAGE_SIZE)
+                 .allowHardware(false)
+                 .build()
+@@ -430,7 +430,7 @@ fun CachePlaylistScreen(
+                                     )
+                             ) {
+                                 AsyncImage(
+-                                    model = filteredSongs.firstOrNull()?.item?.thumbnailUrl,
++                                    model = filteredSongs.firstOrNull()?.item?.let { com.nikhil.yt.utils.songArtworkModel(it.id, it.thumbnailUrl) },
+                                     contentDescription = null,
+                                     contentScale = ContentScale.Crop,
+                                     modifier = Modifier
+diff --git a/app/src/main/kotlin/com/nikhil/yt/ui/screens/playlist/TopPlaylistScreen.kt b/app/src/main/kotlin/com/nikhil/yt/ui/screens/playlist/TopPlaylistScreen.kt
+index 29d1ab7..0826b2b 100644
+--- a/app/src/main/kotlin/com/nikhil/yt/ui/screens/playlist/TopPlaylistScreen.kt
++++ b/app/src/main/kotlin/com/nikhil/yt/ui/screens/playlist/TopPlaylistScreen.kt
+@@ -272,7 +272,7 @@ fun TopPlaylistScreen(
+         val thumbnailUrl = songs?.firstOrNull()?.song?.thumbnailUrl
+         if (thumbnailUrl != null) {
+             val request = ImageRequest.Builder(context)
+-                .data(thumbnailUrl)
++                .data(com.nikhil.yt.utils.songArtworkModel(songs?.firstOrNull()?.song?.id, thumbnailUrl))
+                 .size(PlayerColorExtractor.Config.IMAGE_SIZE, PlayerColorExtractor.Config.IMAGE_SIZE)
+                 .allowHardware(false)
+                 .build()
+@@ -486,7 +486,7 @@ fun TopPlaylistScreen(
+                                         )
+                                 ) {
+                                     AsyncImage(
+-                                        model = songs.orEmpty().firstOrNull()?.song?.thumbnailUrl,
++                                        model = songs.orEmpty().firstOrNull()?.song?.let { com.nikhil.yt.utils.songArtworkModel(it.id, it.thumbnailUrl) },
+                                         contentDescription = null,
+                                         contentScale = ContentScale.Crop,
+                                         modifier = Modifier
+diff --git a/app/src/main/kotlin/com/nikhil/yt/ui/widget/VeluneWidget.kt b/app/src/main/kotlin/com/nikhil/yt/ui/widget/VeluneWidget.kt
+index f6b0f7b..11fafe0 100644
+--- a/app/src/main/kotlin/com/nikhil/yt/ui/widget/VeluneWidget.kt
++++ b/app/src/main/kotlin/com/nikhil/yt/ui/widget/VeluneWidget.kt
+@@ -5,6 +5,8 @@ import android.content.Context
+ import android.content.Intent
+ import android.graphics.Bitmap
+ import android.graphics.BitmapFactory
++import coil3.request.allowHardware
++import coil3.toBitmap
+ import android.view.KeyEvent
+ import androidx.compose.runtime.Composable
+ import androidx.compose.ui.graphics.Color as ComposeColor
+@@ -284,7 +286,7 @@ class VeluneWidget : GlanceAppWidget() {
+ }
+ 
+ 
+-fun updateVeluneWidgetState(context: Context, title: String, artist: String, isPlaying: Boolean, thumbnailUrl: String?) {
++fun updateVeluneWidgetState(context: Context, title: String, artist: String, isPlaying: Boolean, thumbnailUrl: String?, songId: String? = null) {
+     CoroutineScope(Dispatchers.IO).launch {
+         val manager = GlanceAppWidgetManager(context)
+         val glanceIds = manager.getGlanceIds(VeluneWidget::class.java)
+@@ -306,9 +308,15 @@ fun updateVeluneWidgetState(context: Context, title: String, artist: String, isP
+ 
+         if (title != oldTitle && !thumbnailUrl.isNullOrBlank()) {
+             try {
+-                val connection = URL(thumbnailUrl).openConnection()
+-                connection.connect()
+-                val bitmap = BitmapFactory.decodeStream(connection.getInputStream())
++                // Same path as every other cover: local cover, then image cache, then the network.
++                val request = coil3.request.ImageRequest.Builder(context)
++                    .data(com.nikhil.yt.utils.songArtworkModel(songId, thumbnailUrl))
++                    .size(256, 256)
++                    .allowHardware(false)
++                    .build()
++                val art = coil3.SingletonImageLoader.get(context).execute(request) as? coil3.request.SuccessResult
++                    ?: throw java.io.IOException("Widget artwork not available")
++                val bitmap = art.image.toBitmap()
+                 val scaledBitmap = Bitmap.createScaledBitmap(bitmap, 256, 256, true)
+ 
+                 val file = File(context.cacheDir, "widget_art.png")
+diff --git a/app/src/main/kotlin/com/nikhil/yt/utils/ArtworkIdentity.kt b/app/src/main/kotlin/com/nikhil/yt/utils/ArtworkIdentity.kt
+index 894a7da..ed05140 100644
+--- a/app/src/main/kotlin/com/nikhil/yt/utils/ArtworkIdentity.kt
++++ b/app/src/main/kotlin/com/nikhil/yt/utils/ArtworkIdentity.kt
+@@ -11,6 +11,26 @@ internal object ArtworkIdentity {
+         return Regex("^/(?:vi|vi_webp)/([A-Za-z0-9_-]+)/").find(uri.path.orEmpty())?.groupValues?.get(1)
+     }
+ 
++    /**
++     * Other urls that point to the same artwork, from most to least likely to exist. The first url
++     * the UI asked for is tried before these, so a missing high resolution image (404) never leaves
++     * the cover empty.
++     */
++    fun fallbackUrls(url: String): List<String> {
++        val uri = runCatching { URI(url) }.getOrNull() ?: return emptyList()
++        val host = uri.host?.lowercase() ?: return emptyList()
++        videoId(url)?.let { id ->
++            val base = "${uri.scheme}://${uri.host}/vi/$id"
++            return listOf("$base/hqdefault.jpg", "$base/mqdefault.jpg")
++        }
++        if (host == "googleusercontent.com" || host.endsWith(".googleusercontent.com") ||
++            host == "ggpht.com" || host.endsWith(".ggpht.com")) {
++            val base = url.substringBefore("=")
++            return listOf("$base=w544-h544-l90-rj", "$base=w226-h226-l90-rj")
++        }
++        return emptyList()
++    }
++
+     fun canonical(url: String): String {
+         val uri = runCatching { URI(url) }.getOrNull() ?: return url
+         val host = uri.host?.lowercase() ?: return url
+diff --git a/app/src/main/kotlin/com/nikhil/yt/utils/ArtworkModel.kt b/app/src/main/kotlin/com/nikhil/yt/utils/ArtworkModel.kt
+new file mode 100644
+index 0000000..bc2f464
+--- /dev/null
++++ b/app/src/main/kotlin/com/nikhil/yt/utils/ArtworkModel.kt
+@@ -0,0 +1,17 @@
++/*
++ * Velune - the one place that decides what image request a song cover uses.
++ * Licensed Under GPL-3.0
++ */
++
++package com.nikhil.yt.utils
++
++/**
++ * Every song cover in the app must be requested with this, never with a bare url.
++ * With the song id the image loader can use the local cover (inside the mp3 or in the covers
++ * folder) before the image cache and before the network. Without it only the url is known and
++ * the local cover is found only by luck.
++ *
++ * Things that are not songs (artists, albums, playlists, account photos) keep using their url.
++ */
++fun songArtworkModel(songId: String?, url: String?): Any? =
++    if (songId.isNullOrBlank()) url else SongCover(songId, url)
+diff --git a/app/src/main/kotlin/com/nikhil/yt/utils/CoilBitmapLoader.kt b/app/src/main/kotlin/com/nikhil/yt/utils/CoilBitmapLoader.kt
+index a2a462d..7d8ce57 100644
+--- a/app/src/main/kotlin/com/nikhil/yt/utils/CoilBitmapLoader.kt
++++ b/app/src/main/kotlin/com/nikhil/yt/utils/CoilBitmapLoader.kt
+@@ -63,14 +63,19 @@ class CoilBitmapLoader(
+     }
+ 
+     private fun artworkRequest(metadata: MediaMetadata): ArtworkRequest? {
+-        metadata.artworkUri?.takeIf { it != Uri.EMPTY }?.let { return ArtworkRequest(uri = it) }
++        val songId = metadata.extras?.getString(ExtraArtworkSongId)?.takeIf { it.isNotBlank() }
++        // Keep the song id next to the url so the local cover is found before the network.
++        metadata.artworkUri?.takeIf { it != Uri.EMPTY }?.let { return ArtworkRequest(uri = it, songId = songId) }
+         // Connect can provide a song ID without a thumbnail URL.
+-        return metadata.extras?.getString(ExtraArtworkSongId)?.takeIf { it.isNotBlank() }
+-            ?.let { ArtworkRequest(songId = it) }
++        return songId?.let { ArtworkRequest(songId = it) }
+     }
+ 
+     private suspend fun fetchBitmap(artworkRequest: ArtworkRequest): Bitmap {
+-        val source = artworkRequest.uri ?: checkNotNull(artworkRequest.songId).let { id ->
++        val requestedId = artworkRequest.songId
++        val requestedUri = artworkRequest.uri
++        val source: Any = if (requestedUri != null && requestedId != null) {
++            SongCover(requestedId, requestedUri.toString())
++        } else requestedUri ?: checkNotNull(requestedId).let { id ->
+             val url = CoverStore.urlsForId(context, id).firstOrNull()
+                 ?: id.takeIf { it.matches(Regex("[A-Za-z0-9_-]{11}")) }
+                     ?.let { "https://i.ytimg.com/vi/$it/hqdefault.jpg" }
+diff --git a/app/src/main/kotlin/com/nikhil/yt/utils/ComposeToImage.kt b/app/src/main/kotlin/com/nikhil/yt/utils/ComposeToImage.kt
+index d94319e..bea1c5d 100644
+--- a/app/src/main/kotlin/com/nikhil/yt/utils/ComposeToImage.kt
++++ b/app/src/main/kotlin/com/nikhil/yt/utils/ComposeToImage.kt
+@@ -207,7 +207,7 @@ object ComposeToImage {
+         var coverArtBitmap: Bitmap? = null
+         if (coverArtUrl != null) {
+             try {
+-                val imageLoader = ImageLoader(context)
++                val imageLoader = coil3.SingletonImageLoader.get(context)
+                 val request = ImageRequest.Builder(context)
+                     .data(coverArtUrl)
+                     .size(512)
+diff --git a/app/src/main/kotlin/com/nikhil/yt/utils/LocalCoverInterceptor.kt b/app/src/main/kotlin/com/nikhil/yt/utils/LocalCoverInterceptor.kt
+index da9e43e..dc77a45 100644
+--- a/app/src/main/kotlin/com/nikhil/yt/utils/LocalCoverInterceptor.kt
++++ b/app/src/main/kotlin/com/nikhil/yt/utils/LocalCoverInterceptor.kt
+@@ -25,6 +25,7 @@ import kotlinx.coroutines.Dispatchers
+ import kotlinx.coroutines.withContext
+ import okio.Buffer
+ import okio.FileSystem
++import timber.log.Timber
+ 
+ /**
+  * Looks at every image request. If the url belongs to a song that has a local cover (inside its
+@@ -63,9 +64,14 @@ class LocalCoverInterceptor(
+             }
+         }
+         val savedLocal = local
++        log(ids.firstOrNull(), "start", "ids=$ids hasLocal=${savedLocal != null} url=$url")
+         if (savedLocal != null) {
+             val result = chain.withRequest(request.newBuilder().data(savedLocal.second).memoryCacheKey("cover:${savedLocal.first}").build()).proceed()
+-            if (result is SuccessResult) return result
++            if (result is SuccessResult) {
++                log(savedLocal.first, if (savedLocal.second is CoverBytes) "mp3-embedded" else "covers-folder", null)
++                return result
++            }
++            log(savedLocal.first, "local-failed", (result as? ErrorResult)?.throwable.toString())
+         }
+         val id = ids.firstOrNull()
+         val cacheKey = request.diskCacheKey ?: id?.let { "song-cover:$it" } ?: url?.let(ArtworkIdentity::canonical)
+@@ -85,11 +91,26 @@ class LocalCoverInterceptor(
+                     if (id != null) withContext(Dispatchers.IO) {
+                         if (file.length() <= 2 * 1024 * 1024) CoverStore.saveBytes(appContext, id, file.readBytes())
+                     }
++                    log(id, "image-cache", key)
+                     return result
+                 }
+             }
+         }
+-        val result = proceedAndHeal(remoteChain, url.orEmpty())
++        // Network step: the url the UI asked for first, then the other urls of the same artwork.
++        val candidates = (listOfNotNull(url) +
++            ids.flatMap { CoverStore.urlsForId(appContext, it) } +
++            url.orEmpty().let(ArtworkIdentity::fallbackUrls))
++            .filter { it.startsWith("http") }.distinct().take(MAX_NETWORK_CANDIDATES)
++        var result: ImageResult = proceedAndHeal(remoteChain, url.orEmpty())
++        logFetch(id, url.orEmpty(), result)
++        for (candidate in candidates) {
++            if (result is SuccessResult) break
++            if (candidate == url) continue
++            val next = request.newBuilder().data(candidate).diskCacheKey(cacheKey).build()
++            val attempt = proceedAndHeal(chain.withRequest(next), candidate)
++            logFetch(id, candidate, attempt)
++            if (attempt is SuccessResult) result = attempt
++        }
+         if (result is SuccessResult && id != null && cacheKey != null) withContext(Dispatchers.IO) {
+             cache?.openSnapshot(cacheKey)?.use { snapshot ->
+                 val file = java.io.File(snapshot.data.toString())
+@@ -99,6 +120,21 @@ class LocalCoverInterceptor(
+         return result
+     }
+ 
++    private companion object {
++        const val MAX_NETWORK_CANDIDATES = 4
++        const val LOG_TAG = "ArtworkSrc"
++    }
++
++    /** One line per image: which source gave it (or why every source failed). Filter with tag ArtworkSrc. */
++    private fun log(id: String?, source: String, detail: String?) {
++        Timber.tag(LOG_TAG).d("id=%s source=%s %s", id ?: "-", source, detail.orEmpty())
++    }
++
++    private fun logFetch(id: String?, url: String, result: ImageResult) {
++        if (result is SuccessResult) log(id, "url-fetch", url)
++        else log(id, "url-fetch-failed", "$url -> ${(result as? ErrorResult)?.throwable}")
++    }
++
+     /**
+      * Images saved by older versions may hold a saved server error (for example 404 or 429) that is
+      * read back every time. If the load fails with an HTTP error and the image cache really holds an
+diff --git a/app/src/tv/kotlin/com/nikhil/yt/ui/tv/TvApp.kt b/app/src/tv/kotlin/com/nikhil/yt/ui/tv/TvApp.kt
+index c3f0406..a3c6f1d 100644
+--- a/app/src/tv/kotlin/com/nikhil/yt/ui/tv/TvApp.kt
++++ b/app/src/tv/kotlin/com/nikhil/yt/ui/tv/TvApp.kt
+@@ -163,7 +163,7 @@ fun TvApp(
+                     // The artwork stays behind the shelves and fades into the fixed left rail.
+                     if (page == TvPage.Home && hero?.thumbnailUrl != null) {
+                         AsyncImage(
+-                            hero.thumbnailUrl?.toHighResThumbnail(), null,
++                            com.nikhil.yt.utils.songArtworkModel(hero.id, hero.thumbnailUrl?.toHighResThumbnail()), null,
+                             Modifier.align(Alignment.TopEnd).fillMaxWidth(.82f).fillMaxHeight(.86f),
+                             contentScale = ContentScale.Crop, alpha = .73f,
+                         )
+@@ -380,7 +380,7 @@ private fun TvPlayer(connection: PlayerConnection?, onExpand: () -> Unit) {
+             Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                 Box(Modifier.size(42.dp).clip(RoundedCornerShape(7.dp)).background(TvSurface)) {
+                     Icon(painterResource(R.drawable.music_note), null, Modifier.align(Alignment.Center).size(22.dp), tint = Color.White.copy(alpha = .2f))
+-                    AsyncImage(track?.thumbnailUrl, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
++                    AsyncImage(track?.let { com.nikhil.yt.utils.SongCover(it.id, it.thumbnailUrl) }, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                 }
+                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                     Text(track?.title ?: stringResource(R.string.tv_no_track), maxLines = 1, overflow = TextOverflow.Ellipsis, color = Color.White, fontSize = 14.sp)
+diff --git a/app/src/tv/kotlin/com/nikhil/yt/ui/tv/TvHomeScreen.kt b/app/src/tv/kotlin/com/nikhil/yt/ui/tv/TvHomeScreen.kt
+index 7e084fb..b53102e 100644
+--- a/app/src/tv/kotlin/com/nikhil/yt/ui/tv/TvHomeScreen.kt
++++ b/app/src/tv/kotlin/com/nikhil/yt/ui/tv/TvHomeScreen.kt
+@@ -195,7 +195,7 @@ internal fun TvTrackCard(
+         Column(Modifier.padding(7.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+             Box(Modifier.fillMaxWidth().height(if (radio) 92.dp else 104.dp).clip(RoundedCornerShape(7.dp)).background(TvSurface)) {
+                 Icon(painterResource(R.drawable.music_note), null, Modifier.size(32.dp).align(Alignment.Center), tint = Color.White.copy(alpha = .15f))
+-                AsyncImage(song.thumbnailUrl, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
++                AsyncImage(com.nikhil.yt.utils.songArtworkModel(song.id, song.thumbnailUrl), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                 if (radio) {
+                     Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = .8f)))))
+                     Icon(painterResource(R.drawable.radio), null, Modifier.align(Alignment.BottomEnd).padding(8.dp).size(22.dp), tint = Color.White)
