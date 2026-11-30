@@ -82,6 +82,7 @@ import com.nikhil.yt.innertube.models.AlbumItem
 import com.nikhil.yt.innertube.models.ArtistItem
 import com.nikhil.yt.innertube.models.PlaylistItem
 import com.nikhil.yt.innertube.models.SongItem
+import com.nikhil.yt.innertube.models.WatchEndpoint
 import com.nikhil.yt.innertube.models.YTItem
 import com.nikhil.yt.innertube.pages.HomePage
 import com.nikhil.yt.models.MediaMetadata
@@ -134,8 +135,7 @@ fun QuickPicksSection(
     playerConnection: PlayerConnection,
     menuState: MenuState,
     haptic: HapticFeedback,
-    modifier: Modifier = Modifier,
-    onPlaySong: ((Song) -> Unit)? = null,
+    modifier: Modifier = Modifier
 ) {
     val distinctQuickPicks = remember(quickPicks) { quickPicks.distinctBy { it.id } }
     val context = LocalContext.current
@@ -161,8 +161,6 @@ fun QuickPicksSection(
                     onClick = offlineSongClick(song.id) {
                         if (isActive) {
                             playerConnection.player.togglePlayPause()
-                        } else if (onPlaySong != null) {
-                            onPlaySong(song)
                         } else {
                             playerConnection.playQueue(
                                 if (context.isOnlineNow()) YouTubeQueue.radio(song.toMediaMetadata())
@@ -947,7 +945,6 @@ fun LazyListScope.SimilarRecommendationsContainer(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun QuickPicksPager(
-    title: String,
     itemCount: Int,
     onPlayAll: () -> Unit,
     modifier: Modifier = Modifier,
@@ -964,7 +961,7 @@ private fun QuickPicksPager(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = title,
+                text = stringResource(R.string.quick_picks),
                 style = MaterialTheme.typography.headlineMedium,
                 modifier = Modifier.weight(1f)
             )
@@ -1018,7 +1015,6 @@ fun QuickPicksListSection(
     val context = LocalContext.current
 
     QuickPicksPager(
-        title = stringResource(R.string.downloaded_songs),
         itemCount = songs.size,
         onPlayAll = {
             if (songs.isNotEmpty()) {
@@ -1087,12 +1083,11 @@ fun QuickPicksListSection(
 }
 
 /**
- * Tracks returned by YouTube Music for its Home song mixes.
+ * Quick picks made of new songs picked from the mood of the songs played lately.
  */
 @Composable
-fun SongMixTracksSection(
+fun MoodQuickPicksListSection(
     songs: List<SongItem>,
-    carouselCount: Int,
     mediaMetadata: MediaMetadata?,
     isPlaying: Boolean,
     navController: NavController,
@@ -1101,17 +1096,23 @@ fun SongMixTracksSection(
     haptic: HapticFeedback,
     modifier: Modifier = Modifier
 ) {
-    val title = stringResource(R.string.song_mixes)
-    val items = remember(songs) { songs.map { it.toMediaItem() } }
+    val picks = remember(songs) { songs.distinctBy { it.id } }
 
     QuickPicksPager(
-        title = title,
-        itemCount = songs.size - carouselCount,
-        onPlayAll = { playerConnection.playQueue(ListQueue(title, items)) },
+        itemCount = picks.size,
+        onPlayAll = {
+            if (picks.isNotEmpty()) {
+                playerConnection.playQueue(
+                    ListQueue(
+                        title = "Quick picks",
+                        items = picks.map { it.toMediaItem() }
+                    )
+                )
+            }
+        },
         modifier = modifier
-    ) { row ->
-        val index = row + carouselCount
-        val song = songs[index]
+    ) { index ->
+        val song = picks[index]
         val isActive = song.id == mediaMetadata?.id
         YouTubeListItem(
             item = song,
@@ -1144,7 +1145,12 @@ fun SongMixTracksSection(
                         if (isActive) {
                             playerConnection.player.togglePlayPause()
                         } else {
-                            playerConnection.playQueue(ListQueue(title, items, index))
+                            playerConnection.playQueue(
+                                YouTubeQueue(
+                                    song.endpoint ?: WatchEndpoint(videoId = song.id),
+                                    song.toMediaMetadata()
+                                )
+                            )
                         }
                     },
                     onLongClick = {

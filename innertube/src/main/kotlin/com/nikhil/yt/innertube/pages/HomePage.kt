@@ -52,16 +52,16 @@ data class HomePage(
     ) {
         companion object {
             fun fromMusicCarouselShelfRenderer(renderer: MusicCarouselShelfRenderer): Section? {
-                val title = renderer.header?.musicCarouselShelfBasicHeaderRenderer?.title?.runs?.firstOrNull()?.text ?: return null
                 return Section(
-                    title = title,
+                    title = renderer.header?.musicCarouselShelfBasicHeaderRenderer?.title?.runs?.firstOrNull()?.text ?: return null,
                     label = renderer.header.musicCarouselShelfBasicHeaderRenderer.strapline?.runs?.firstOrNull()?.text,
                     thumbnail = renderer.header.musicCarouselShelfBasicHeaderRenderer.thumbnail?.musicThumbnailRenderer?.getThumbnailUrl(),
                     endpoint = renderer.header.musicCarouselShelfBasicHeaderRenderer.moreContentButton?.buttonRenderer?.navigationEndpoint?.browseEndpoint,
                     items = renderer.contents.mapNotNull {
-                        HomeSongMixes.parse(it, title)
-                            ?: it.musicTwoRowItemRenderer?.let(::fromMusicTwoRowItemRenderer)
-                    }.distinctBy { it.id }.ifEmpty {
+                        it.musicTwoRowItemRenderer
+                    }.mapNotNull {
+                        fromMusicTwoRowItemRenderer(it)
+                    }.ifEmpty {
                         return null
                     }
                 )
