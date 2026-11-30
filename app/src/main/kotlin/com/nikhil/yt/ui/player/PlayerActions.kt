@@ -106,7 +106,7 @@ internal fun PlayerFooterActions(connection: PlayerConnection, color: Color, onQ
             PlayerFooterTextAction(stringResource(R.string.queue), R.drawable.queue_music, color, onQueue,
                 Modifier.align(Alignment.CenterStart).offset(x = queueLeft)
                     .width((maxWidth / 2 - 24.dp - queueLeft).coerceAtLeast(48.dp)))
-            IconButton(onClick = { if (sleepTimer.isActive) sleepTimer.clear() else showSleepTimer = true },
+            IconButton(onClick = { showSleepTimer = true },
                 modifier = Modifier.align(Alignment.Center).size(48.dp)) {
                 Icon(painterResource(R.drawable.bedtime), stringResource(R.string.sleep_timer),
                     tint = color.copy(alpha = if (sleepTimer.isActive) 1f else 0.65f))
@@ -123,6 +123,7 @@ internal fun PlayerFooterActions(connection: PlayerConnection, color: Color, onQ
         onDismiss = { showSleepTimer = false },
         onConfirm = { sleepTimer.start(it); showSleepTimer = false },
         onEndOfSong = { sleepTimer.start(-1); showSleepTimer = false },
+        timer = sleepTimer,
     )
 }
 

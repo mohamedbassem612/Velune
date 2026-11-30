@@ -153,21 +153,29 @@ object CoverStore {
 
     /** Local source for this song, or null when Coil should use the normal url. Call off the main thread. */
     fun localSource(context: Context, id: String, mp3: Mp3Library?): Any? {
-        if (mp3 != null && mp3.has(id)) {
-            embeddedCache.get(id)?.let { return it }
-            if (!noEmbedded.contains(id)) {
-                val uri = mp3.playableUri(id)
-                val bytes = uri?.let { readEmbedded(context, it) }
-                if (bytes != null) {
-                    val cover = CoverBytes(bytes)
-                    embeddedCache.put(id, cover)
-                    return cover
-                }
-                if (uri != null) noEmbedded.add(id)
-            }
-        }
+        mp3?.let { embeddedCover(context, id, it) }?.let { return it }
         val file = coverFile(context, id)
         return if (file.length() > 0L) { file.setLastModified(System.currentTimeMillis()); file } else null
+    }
+
+    fun embeddedCover(context: Context, id: String, mp3: Mp3Library): CoverBytes? {
+        if (!mp3.has(id)) return null
+        embeddedCache.get(id)?.let { return it }
+        if (noEmbedded.contains(id)) return null
+        val uri = mp3.playableUri(id) ?: return null
+        val bytes = readEmbedded(context, uri)
+        if (bytes == null) {
+            noEmbedded.add(id)
+            return null
+        }
+        return CoverBytes(bytes).also { embeddedCache.put(id, it) }
+    }
+
+    fun refreshEmbedded(context: Context, id: String, bytes: ByteArray? = null) {
+        if (bytes == null) embeddedCache.remove(id) else embeddedCache.put(id, CoverBytes(bytes))
+        noEmbedded.remove(id)
+        val memoryCache = context.imageLoader.memoryCache ?: return
+        memoryCache.keys.filter { it.key == "cover:$id" }.forEach { memoryCache.remove(it) }
     }
 
     private fun readEmbedded(context: Context, uri: Uri): ByteArray? {

@@ -65,6 +65,8 @@ class PlayerConnection(
             SharingStarted.Lazily,
             player.playWhenReady && player.playbackState != STATE_ENDED
         )
+    /** True only while audio is really being rendered (not merely requested). */
+    val isSoundPlaying = MutableStateFlow(player.isPlaying)
     val mediaMetadata = MutableStateFlow(player.currentMetadata)
     val currentSong =
         mediaMetadata.flatMapLatest {
@@ -113,6 +115,7 @@ class PlayerConnection(
 
         playbackState.value = player.playbackState
         playWhenReady.value = player.playWhenReady
+        isSoundPlaying.value = player.isPlaying
         playbackParameters.value = player.playbackParameters
         val currentMeta = player.currentMetadata ?: service.currentMediaMetadata.value
         mediaMetadata.value = currentMeta
@@ -259,6 +262,11 @@ class PlayerConnection(
         reason: Int,
     ) {
         playWhenReady.value = newPlayWhenReady
+        isSoundPlaying.value = player.isPlaying
+    }
+
+    override fun onIsPlayingChanged(isPlaying: Boolean) {
+        isSoundPlaying.value = isPlaying
     }
 
     override fun onPlaybackParametersChanged(playbackParameters: PlaybackParameters) {

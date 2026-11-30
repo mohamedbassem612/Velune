@@ -34,6 +34,9 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.nikhil.yt.R
+import com.nikhil.yt.playback.SleepTimer
+import com.nikhil.yt.utils.makeTimeString
+import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
 /** Shared by the player and queue, with the same presentation as Connect. */
@@ -44,7 +47,12 @@ fun SleepTimerDialog(
     onConfirm: (Int) -> Unit,
     onEndOfSong: () -> Unit,
     initialValue: Float = 30f,
+    timer: SleepTimer? = null,
 ) {
+    // While a timer is running the dialog shows the time left instead of the picker.
+    val timerActive = timer?.isActive == true
+    val openedWhileActive = remember { timerActive }
+    LaunchedEffect(timerActive) { if (openedWhileActive && !timerActive) onDismiss() }
     var value by rememberSaveable { mutableFloatStateOf(initialValue.coerceIn(5f, 120f)) }
     val minutes = value.roundToInt()
     val interaction = remember { MutableInteractionSource() }
@@ -61,6 +69,9 @@ fun SleepTimerDialog(
     PlayerModalSheet(onDismiss) {
         Text(title, style = MaterialTheme.typography.headlineSmall)
         Spacer(Modifier.height(24.dp))
+        if (timer != null && timerActive) {
+            ActiveSleepTimerContent(timer, onDismiss)
+        } else {
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
             AnimatedContent(targetState = minutes, contentAlignment = Alignment.Center,
                 transitionSpec = {
@@ -120,5 +131,38 @@ fun SleepTimerDialog(
             TextButton(onClick = onDismiss) { Text(stringResource(android.R.string.cancel)) }
             TextButton(onClick = { onConfirm(minutes) }) { Text(stringResource(android.R.string.ok)) }
         }
+        }
+    }
+}
+
+@Composable
+private fun ActiveSleepTimerContent(timer: SleepTimer, onDismiss: () -> Unit) {
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            now = System.currentTimeMillis()
+            delay(500)
+        }
+    }
+    val endOfSong = timer.pauseWhenSongEnd
+    val leftMs = if (endOfSong) timer.player.duration - timer.player.currentPosition
+    else timer.triggerTime - now
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(stringResource(R.string.sleep_timer_time_left), style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(8.dp))
+        Text(makeTimeString(leftMs.coerceAtLeast(0L)), style = MaterialTheme.typography.displaySmall,
+            maxLines = 1)
+        if (endOfSong) {
+            Spacer(Modifier.height(4.dp))
+            Text(stringResource(R.string.end_of_song), style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+    Spacer(Modifier.height(24.dp))
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Spacer(Modifier.weight(1f))
+        TextButton(onClick = onDismiss) { Text(stringResource(android.R.string.cancel)) }
+        Button(onClick = { timer.clear() }) { Text(stringResource(R.string.sleep_timer_turn_off)) }
     }
 }

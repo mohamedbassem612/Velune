@@ -26,6 +26,7 @@ class SleepTimer(
     private val requestRemoteChange: (SleepTimerState) -> Boolean = { false },
     private val nowMillis: () -> Long = System::currentTimeMillis,
     private val elapsedMillis: () -> Long = { System.nanoTime() / 1_000_000L },
+    private val onFinished: () -> Unit = {},
 ) : Player.Listener {
     private var sleepTimerJob: Job? = null
     private var timerId = ""
@@ -35,6 +36,9 @@ class SleepTimer(
     var triggerTime by mutableStateOf(-1L)
         private set
     var pauseWhenSongEnd by mutableStateOf(false)
+        private set
+    /** True from the moment the timer pauses playback until the user starts playback again. */
+    var stoppedByTimer: Boolean = false
         private set
     val isActive: Boolean
         get() = triggerTime != -1L || pauseWhenSongEnd
@@ -67,10 +71,17 @@ class SleepTimer(
         val duration = state.remainingMs.takeIf { state.isActive && !pauseWhenSongEnd && it >= 0 }
         triggerTime = duration?.let { nowMillis() + it } ?: -1L
         elapsedDeadline = duration?.let { elapsedMillis() + it } ?: -1L
+        if (state.isActive) stoppedByTimer = false
         if (execute && duration != null) {
             val expectedId = timerId
+            val deadline = elapsedDeadline
             sleepTimerJob = scope.launch {
-                delay(duration)
+                // Re-check the clock: a single delay() can undershoot or stall while the CPU sleeps.
+                while (true) {
+                    val left = deadline - elapsedMillis()
+                    if (left <= 0L) break
+                    delay(left.coerceAtMost(15_000L))
+                }
                 if (timerId == expectedId && executesLocally) finish()
             }
         }
@@ -86,7 +97,13 @@ class SleepTimer(
     private fun finish() {
         sleepTimerJob = null
         restore(SleepTimerState())
+        stoppedByTimer = true
         player.pause()
+        onFinished()
+    }
+
+    override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+        if (playWhenReady) stoppedByTimer = false
     }
 
     override fun onMediaItemTransition(

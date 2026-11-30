@@ -21,6 +21,7 @@ import android.bluetooth.BluetoothDevice
 import android.content.BroadcastReceiver
 import android.content.ComponentName
 import com.nikhil.yt.utils.isOnlineNow
+import com.nikhil.yt.utils.onlineFlow
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -341,6 +342,8 @@ class MusicService :
     private var currentQueue: Queue = EmptyQueue
     // Accessed on the main thread: an older async load must never replace a newer request.
     private var queueRevision = 0L
+    private var queueLoadJob: Job? = null
+    private var offlineQueueJob: Job? = null
     private var startupRestoreJob: Job? = null
 
     suspend fun awaitStartupRestore() {
@@ -591,7 +594,13 @@ class MusicService :
                 .apply {
                     addListener(this@MusicService)
                     sleepTimer = SleepTimer(scope, this,
-                        requestRemoteChange = { handoverController.setSleepTimer(it) })
+                        requestRemoteChange = { handoverController.setSleepTimer(it) },
+                        elapsedMillis = { android.os.SystemClock.elapsedRealtime() },
+                        onFinished = {
+                            // Nothing may resume playback that the timer just stopped.
+                            wasPlayingBeforeAudioFocusLoss = false
+                            wasAutoPausedByDeviceMute = false
+                        })
                     addListener(sleepTimer)
                     addAnalyticsListener(PlaybackStatsListener(false, this@MusicService))
                     setOffloadEnabled(false)
@@ -666,9 +675,11 @@ class MusicService :
         connectivityObserver = NetworkConnectivityObserver(this)
 
         scope.launch {
-            connectivityObserver.networkStatus.collect { isConnected ->
+            onlineFlow().collect { isConnected ->
                 isNetworkConnected.value = isConnected
-                if (isConnected && waitingForNetworkConnection.value) {
+                if (!isConnected) {
+                    filterActiveQueueForOfflinePlayback()
+                } else if (waitingForNetworkConnection.value) {
                     // Simple auto-play logic like OuterTune
                     waitingForNetworkConnection.value = false
                     if (player.currentMediaItem != null && player.playWhenReady) {
@@ -996,7 +1007,7 @@ class MusicService :
                         val seedId = withContext(Dispatchers.Main) { player.currentMetadata?.id } ?: return@let
                         val items = refineAutomixItems(persistedAutomix.items.map { it.toMediaItem() })
                         withContext(Dispatchers.Main) {
-                            if (queueRevision != restoredRevision || player.currentMetadata?.id != seedId) return@withContext
+                            if (queueRevision != restoredRevision || suppressAutoPlayback || player.currentMetadata?.id != seedId) return@withContext
                             automixItems.value = items
                             automixSeedMediaId = player.currentMetadata?.id?.trim()?.takeIf { it.isNotBlank() }
                         }
@@ -1011,7 +1022,7 @@ class MusicService :
                             player.shuffleModeEnabled = playerState.shuffleModeEnabled
                             playerVolume.value = playerState.volume
                         
-                            if (playerState.currentMediaItemIndex < player.mediaItemCount) {
+                            if (!suppressAutoPlayback && playerState.currentMediaItemIndex < player.mediaItemCount) {
                                 player.seekTo(playerState.currentMediaItemIndex, playerState.currentPosition)
                             }
                         
@@ -1579,6 +1590,52 @@ class MusicService :
             CacheAvailability.isCached(playerCache, id, fallbackContentLength = length)
     }
 
+    private fun canFilterOfflineQueue(): Boolean {
+        val joined = togetherSessionState.value as? com.nikhil.yt.together.TogetherSessionState.Joined
+        return handoverController.selected.value == null && !handoverController.hasMediaProvider &&
+            joined?.role !is com.nikhil.yt.together.TogetherRole.Guest
+    }
+
+    private fun filterActiveQueueForOfflinePlayback() {
+        if (player.mediaItemCount == 0 || queueLoadJob?.isActive == true || !canFilterOfflineQueue()) return
+        val revision = queueRevision
+        offlineQueueJob?.cancel()
+        offlineQueueJob = scope.launch(SilentHandler) {
+            while (queueRevision == revision && !isOnlineNow() && canFilterOfflineQueue()) {
+                val items = player.mediaItems.toList()
+                if (items.isEmpty()) return@launch
+                val playableIds = withContext(Dispatchers.IO) {
+                    items.map { it.mediaId }.distinct().filter { offlinePlayable(it) }.toSet()
+                }
+                if (queueRevision != revision || isOnlineNow() || !canFilterOfflineQueue()) return@launch
+                if (items != player.mediaItems) continue
+
+                val currentIndex = player.currentMediaItemIndex
+                val playbackFailed = player.playerError != null
+                val unavailable = items.indices.filter {
+                    items[it].mediaId !in playableIds || (it == currentIndex && playbackFailed)
+                }.toSet()
+                val timeline = player.currentTimeline
+                val nextIndex = firstOfflinePlayableIndex(currentIndex, unavailable) { index ->
+                    timeline.getNextWindowIndex(index, REPEAT_MODE_OFF, player.shuffleModeEnabled)
+                }
+
+                suppressAutoPlayback = true
+                waitingForNetworkConnection.value = false
+                if (nextIndex == C.INDEX_UNSET) {
+                    stopAndClearPlayback()
+                    return@launch
+                }
+                clearAutomix()
+                if (unavailable.isNotEmpty()) crossfadeAudio?.stop(resetMainFade = true)
+                if (nextIndex != currentIndex) player.seekToDefaultPosition(nextIndex)
+                unavailable.sortedDescending().forEach { player.removeMediaItem(it) }
+                if (playbackFailed) player.prepare()
+                return@launch
+            }
+        }
+    }
+
     /** Installs the same queue on an inactive mirror or the newly chosen renderer. */
     fun applyHandoverState(state: com.nikhil.yt.handover.HandoverPlayback, renderLocally: Boolean) {
         val items = state.queue.map { it.toMediaItem() }
@@ -1701,33 +1758,49 @@ class MusicService :
         clearAutomix()
         automixSeedMediaId = null
         autoAddedMediaIds.clear()
-        queue.preloadItem?.takeIf { isOnlineNow() }?.let { preloadItem ->
+        val onlinePreload = queue.preloadItem?.takeIf { isOnlineNow() }
+        onlinePreload?.let { preloadItem ->
             player.setMediaItem(preloadItem.toMediaItem())
             player.prepare()
             player.playWhenReady = playWhenReady
         }
-        scope.launch(SilentHandler) {
+        queueLoadJob = scope.launch(SilentHandler) {
             var initialStatus =
                 withContext(Dispatchers.IO) {
-                    queue.initialStatusWithFeedback().withStoredSongs().filterExplicit(dataStore.get(HideExplicitKey, false)).filterVideo(dataStore.get(HideVideoKey, false))
+                    val offlineSeed = (queue as? YouTubeQueue)?.preloadItem?.takeUnless { isOnlineNow() }
+                    val status = if (offlineSeed != null) {
+                        Queue.Status(title = null, items = listOf(offlineSeed.toMediaItem()), mediaItemIndex = 0)
+                    } else {
+                        queue.initialStatusWithFeedback()
+                    }
+                    status.withStoredSongs().filterExplicit(dataStore.get(HideExplicitKey, false)).filterVideo(dataStore.get(HideVideoKey, false))
                 }
-            if (!isOnlineNow()) {
-                val selected = initialStatus.items.getOrNull(initialStatus.mediaItemIndex)?.mediaId
+            val offline = !isOnlineNow()
+            if (offline) {
+                val selected = initialStatus.items.getOrNull(initialStatus.mediaItemIndex)
                 val available = withContext(Dispatchers.IO) {
                     initialStatus.items.filter { offlinePlayable(it.mediaId) }
                 }
-                initialStatus = initialStatus.copy(items = available,
-                    mediaItemIndex = available.indexOfFirst { it.mediaId == selected }.coerceAtLeast(0))
+                val selectedIndex = available.indexOf(selected)
+                initialStatus = initialStatus.copy(
+                    items = available,
+                    mediaItemIndex = selectedIndex.coerceAtLeast(0),
+                    position = if (selectedIndex >= 0) initialStatus.position else 0,
+                )
             }
             if (queueRevision != revision) return@launch
+            if (offline) {
+                suppressAutoPlayback = true
+                waitingForNetworkConnection.value = false
+            }
             if (initialStatus.title != null) {
                 queueTitle = initialStatus.title
             }
             if (initialStatus.items.isEmpty()) {
-                if (!isOnlineNow()) { player.stop(); player.clearMediaItems() }
+                if (offline) stopAndClearPlayback()
                 return@launch
             }
-            if (queue.preloadItem != null && isOnlineNow()) {
+            if (onlinePreload != null && !offline) {
                 player.addMediaItems(
                     0,
                     initialStatus.items.subList(0, initialStatus.mediaItemIndex)
@@ -1767,7 +1840,9 @@ class MusicService :
                     scope.launch(SilentHandler) {
                         try {
                             delay(2000)
-                            if (!isActive || queueRevision != revision) return@launch
+                            if (!isActive || queueRevision != revision ||
+                                (!offline && (suppressAutoPlayback || !isOnlineNow()))
+                            ) return@launch
 
                             if (windowStart > 0) {
                                 val startChunk = items.subList(0, windowStart)
@@ -1786,6 +1861,12 @@ class MusicService :
                             Timber.e(e, "Failed to load deferred queue items")
                         }
                     }
+                }
+            }
+        }.also { job ->
+            job.invokeOnCompletion { failure ->
+                if (failure != null) scope.launch {
+                    if (queueRevision == revision && !isOnlineNow()) filterActiveQueueForOfflinePlayback()
                 }
             }
         }
@@ -1819,6 +1900,7 @@ class MusicService :
             showTogetherNotice(getString(R.string.not_allowed), key = "GUEST_RADIO_UNSUPPORTED")
             return
         }
+        if (!isOnlineNow()) return
         suppressAutoPlayback = false
         val currentMediaMetadata = player.currentMetadata ?: return
 
@@ -1831,7 +1913,7 @@ class MusicService :
                 radioQueue.initialStatusWithFeedback().filterExplicit(dataStore.get(HideExplicitKey, false)).filterVideo(dataStore.get(HideVideoKey, false))
             }
 
-            if (player.currentMediaItem?.mediaId != currentMediaId || suppressAutoPlayback) return@launch
+            if (player.currentMediaItem?.mediaId != currentMediaId || suppressAutoPlayback || !isOnlineNow()) return@launch
             if (initialStatus.title != null) {
                 queueTitle = initialStatus.title
             }
@@ -2200,6 +2282,7 @@ class MusicService :
             handoverController.command("clear")
             return
         }
+        ++queueRevision
         suppressAutoPlayback = true
         clearAutomix()
         currentQueue = EmptyQueue
@@ -3821,7 +3904,7 @@ class MusicService :
             val mediaItems =
                 reuseSongMetadata(queue.nextPage()).filterExplicit(dataStore.get(HideExplicitKey, false)).filterVideo(dataStore.get(HideVideoKey, false))
             val additions = if (queue is YouTubeQueue && queue.isTrackRadio) refineAutomixItems(mediaItems) else mediaItems.drop(1)
-            if (queue !== currentQueue || suppressAutoPlayback) return@launch
+            if (queue !== currentQueue || suppressAutoPlayback || !isOnlineNow()) return@launch
             if (player.playbackState != STATE_IDLE) {
                 player.addMediaItems(additions)
             } else {
@@ -3839,7 +3922,7 @@ class MusicService :
         !currentQueue.hasNextPage()
     ) {
         scope.launch(SilentHandler) {
-            if (suppressAutoPlayback || player.playbackState == STATE_IDLE || player.mediaItemCount == 0) return@launch
+            if (suppressAutoPlayback || !isOnlineNow() || player.playbackState == STATE_IDLE || player.mediaItemCount == 0) return@launch
             val queueIds = (0 until player.mediaItemCount).map { player.getMediaItemAt(it).mediaId }.toSet()
             val currentMediaMetadata = player.currentMetadata
             val currentMediaId = currentMediaMetadata?.id?.trim().orEmpty()
@@ -3918,7 +4001,7 @@ class MusicService :
         player.currentMediaItem != null
     ) {
         scope.launch(SilentHandler) {
-            if (suppressAutoPlayback || player.playbackState == STATE_IDLE || player.mediaItemCount == 0) return@launch
+            if (suppressAutoPlayback || !isOnlineNow() || sleepTimer.stoppedByTimer || player.playbackState == STATE_IDLE || player.mediaItemCount == 0) return@launch
             val lastMediaMetadata = player.currentMetadata
             val existingAutomix = automixItems.value.takeIf { automixSeedMediaId == lastMediaMetadata?.id }.orEmpty()
             if (existingAutomix.isNotEmpty()) {
@@ -3936,7 +4019,7 @@ class MusicService :
                     withContext(Dispatchers.IO) {
                         YouTube.next(WatchEndpoint(videoId = lastMediaMetadata.id))
                     }.onSuccess { nextResult ->
-                        if (suppressAutoPlayback || player.playbackState == STATE_IDLE || player.mediaItemCount == 0) return@onSuccess
+                        if (suppressAutoPlayback || sleepTimer.stoppedByTimer || player.playbackState == STATE_IDLE || player.mediaItemCount == 0) return@onSuccess
                         val hideExplicit = dataStore.get(HideExplicitKey, false)
                         val hideVideo = dataStore.get(HideVideoKey, false)
                         val radioItems = refineAutomixItems(
@@ -3945,7 +4028,7 @@ class MusicService :
                                 .filterVideo(hideVideo),
                         )
 
-                        if (player.currentMetadata?.id != lastMediaMetadata.id || player.playbackState != Player.STATE_ENDED || suppressAutoPlayback) return@onSuccess
+                        if (player.currentMetadata?.id != lastMediaMetadata.id || player.playbackState != Player.STATE_ENDED || suppressAutoPlayback || !isOnlineNow()) return@onSuccess
                         if (radioItems.isNotEmpty()) {
                             autoAddedMediaIds.clear()
                             player.setMediaItems(radioItems, 0, 0)
@@ -4278,14 +4361,10 @@ class MusicService :
                 (error.cause?.cause as PlaybackException).errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
 
         if (!isOnlineNow()) {
-            scope.launch {
-                val candidates = ((player.currentMediaItemIndex + 1) until player.mediaItemCount)
-                    .map { it to player.getMediaItemAt(it).mediaId }
-                val next = withContext(Dispatchers.IO) {
-                    candidates.firstOrNull { offlinePlayable(it.second) }?.first
-                }
-                if (next != null) { player.seekToDefaultPosition(next); player.prepare(); player.play() }
-                else { player.pause() }
+            if (canFilterOfflineQueue()) {
+                filterActiveQueueForOfflinePlayback()
+            } else if (handoverController.selected.value == null) {
+                waitOnNetworkError()
             }
             return
         }
@@ -4710,7 +4789,7 @@ class MusicService :
      * starts instantly instead of waiting for the URL work. Must be called on the main thread.
      */
     private fun prefetchNextStream() {
-        if (handoverController.hasMediaProvider) return
+        if (!isOnlineNow() || handoverController.hasMediaProvider) return
         val nextIndex = player.nextMediaItemIndex
         if (nextIndex == C.INDEX_UNSET || nextIndex !in 0 until player.mediaItemCount) return
         val nextId = player.getMediaItemAt(nextIndex).mediaId.trim().takeIf { it.isNotBlank() } ?: return
@@ -5320,6 +5399,18 @@ class MusicService :
     }
 
     companion object {
+        internal fun firstOfflinePlayableIndex(
+            currentIndex: Int,
+            unavailable: Set<Int>,
+            nextInPlaybackOrder: (Int) -> Int,
+        ): Int {
+            var index = currentIndex
+            while (index != C.INDEX_UNSET && index in unavailable) {
+                index = nextInPlaybackOrder(index)
+            }
+            return index
+        }
+
         internal fun shouldDetachConnectOnTaskRemoved(isTv: Boolean, hasRemoteRenderer: Boolean): Boolean =
             !isTv && hasRemoteRenderer
 

@@ -23,6 +23,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -32,6 +34,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.nikhil.yt.LocalPlayerConnection
 import com.nikhil.yt.R
 import com.nikhil.yt.constants.ThumbnailCornerRadius
 import kotlinx.coroutines.delay
@@ -45,6 +48,7 @@ fun PlayingIndicator(
     bars: Int = 3,
     barWidth: Dp = 4.dp,
     cornerRadius: Dp = ThumbnailCornerRadius,
+    animate: Boolean = true,
 ) {
     val animatables =
         remember {
@@ -53,14 +57,21 @@ fun PlayingIndicator(
             }
         }
 
-    LaunchedEffect(Unit) {
-        delay(300)
-        animatables.forEach { animatable ->
-            launch {
-                while (true) {
-                    animatable.animateTo(Random.nextFloat() * 0.9f + 0.1f)
-                    delay(50)
+    LaunchedEffect(animate) {
+        if (animate) {
+            delay(300)
+            animatables.forEach { animatable ->
+                launch {
+                    while (true) {
+                        animatable.animateTo(Random.nextFloat() * 0.9f + 0.1f)
+                        delay(50)
+                    }
                 }
+            }
+        } else {
+            // Paused: settle the bars instead of leaving them mid-animation.
+            animatables.forEach { animatable ->
+                launch { animatable.animateTo(0.1f, tween(200)) }
             }
         }
     }
@@ -105,9 +116,12 @@ fun PlayingIndicatorBox(
             modifier = modifier,
         ) {
             if (playWhenReady) {
+                val soundPlaying by (LocalPlayerConnection.current?.isSoundPlaying
+                    ?: remember { kotlinx.coroutines.flow.MutableStateFlow(true) }).collectAsState()
                 PlayingIndicator(
                     color = color,
                     modifier = Modifier.height(24.dp),
+                    animate = soundPlaying,
                 )
             } else {
                 Icon(

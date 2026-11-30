@@ -263,11 +263,7 @@ fun Queue(
                         mediaMetadata = mediaMetadata,
                         onExpandQueue = { state.expandSoft() },
                         onSleepTimerClick = {
-                            if (sleepTimerEnabled) {
-                                playerConnection.service.sleepTimer.clear()
-                            } else {
-                                showSleepTimerDialog = true
-                            }
+                            showSleepTimerDialog = true
                         },
                         onShowLyrics = onShowLyrics,
                         onRepeatModeClick = { playerConnection.player.toggleRepeatMode() },
@@ -300,11 +296,7 @@ fun Queue(
                         sleepTimerTimeLeft = sleepTimerTimeLeft,
                         onExpandQueue = { state.expandSoft() },
                         onSleepTimerClick = {
-                            if (sleepTimerEnabled) {
-                                playerConnection.service.sleepTimer.clear()
-                            } else {
-                                showSleepTimerDialog = true
-                            }
+                            showSleepTimerDialog = true
                         },
                         onShowLyrics = onShowLyrics,
                         onMenuClick = {
@@ -339,11 +331,7 @@ fun Queue(
                         mediaMetadata = mediaMetadata,
                         onExpandQueue = { state.expandSoft() },
                         onSleepTimerClick = {
-                            if (sleepTimerEnabled) {
-                                playerConnection.service.sleepTimer.clear()
-                            } else {
-                                showSleepTimerDialog = true
-                            }
+                            showSleepTimerDialog = true
                         },
                         onShowLyrics = onShowLyrics
                     )
@@ -358,11 +346,7 @@ fun Queue(
                         sleepTimerTimeLeft = sleepTimerTimeLeft,
                         onExpandQueue = { state.expandSoft() },
                         onSleepTimerClick = {
-                            if (sleepTimerEnabled) {
-                                playerConnection.service.sleepTimer.clear()
-                            } else {
-                                showSleepTimerDialog = true
-                            }
+                            showSleepTimerDialog = true
                         },
                         onShowLyrics = onShowLyrics
                     )
@@ -381,7 +365,8 @@ fun Queue(
                         showSleepTimerDialog = false
                         playerConnection.service.sleepTimer.start(-1)
                     },
-                    initialValue = sleepTimerValue
+                    initialValue = sleepTimerValue,
+                    timer = playerConnection.service.sleepTimer
                 )
             }
         },

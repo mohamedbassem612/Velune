@@ -49,6 +49,10 @@ class ExoDownloadService : DownloadService(
                     stopSelf(startId)
                     return START_NOT_STICKY
                 }
+                if (request != null && downloadUtil.saveFromCache(request.id)) {
+                    stopSelf(startId)
+                    return START_NOT_STICKY
+                }
             }
 
             ACTION_REMOVE_DOWNLOAD -> {

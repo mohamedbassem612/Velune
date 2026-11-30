@@ -308,6 +308,11 @@ constructor(
     /** True when the song has an mp3 file in the music folder that can still be opened. */
     fun hasMp3(songId: String): Boolean = mp3Library.playableUri(songId) != null
 
+    fun saveFromCache(id: String): Boolean {
+        if (downloads.value[id] != null || downloadManager.currentDownloads.any { it.request.id == id }) return false
+        return mp3Converter.enqueueFromCache(id) { markMp3Downloaded(listOf(id)) }
+    }
+
     /** Scans the music folder again, used right after the audio permission is granted. */
     fun restoreMp3Downloads() {
         CoroutineScope(Dispatchers.IO).launch {

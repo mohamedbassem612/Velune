@@ -153,15 +153,20 @@ class HomeViewModel @Inject constructor(
         val taste = buildTasteBasedQuickPicks()
         quickPicksFallback.value = taste
         quickPicks.value = (recent + likedFill).ifEmpty { taste }
-        prefetchThumbnails(quickPicks.value.orEmpty().mapNotNull { it.song.thumbnailUrl?.toHighResThumbnail() })
+        prefetchThumbnails(quickPicks.value.orEmpty().mapNotNull { s -> s.song.thumbnailUrl?.toHighResThumbnail()?.let { s.id to it } })
     }
 
     // Loads covers into the Coil disk cache right away, so they also show when offline later.
-    private fun prefetchThumbnails(urls: List<String>) {
+    // Same request data as the covers on screen (song id + url), so both use the same cache entry.
+    private fun prefetchThumbnails(covers: List<Pair<String, String>>) {
         try {
             val loader = coil3.SingletonImageLoader.get(context)
-            urls.distinct().forEach { url ->
-                loader.enqueue(coil3.request.ImageRequest.Builder(context).data(url).build())
+            covers.distinct().forEach { (id, url) ->
+                loader.enqueue(
+                    coil3.request.ImageRequest.Builder(context)
+                        .data(com.nikhil.yt.utils.SongCover(id, url))
+                        .build()
+                )
             }
         } catch (_: Exception) {
         }
@@ -180,7 +185,7 @@ class HomeViewModel @Inject constructor(
         }
         if (result != null) {
             QuickPicksCache.save(context, result)
-            prefetchThumbnails(result.mapNotNull { it.thumbnail })
+            prefetchThumbnails(result.mapNotNull { s -> s.thumbnail?.let { s.id to it } })
             moodQuickPicks.value = result
         } else if (moodQuickPicks.value == null) {
             moodQuickPicks.value = emptyList()

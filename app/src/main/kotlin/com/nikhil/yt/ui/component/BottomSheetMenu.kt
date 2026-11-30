@@ -55,11 +55,11 @@ class MenuState(
     var isVisible by mutableStateOf(isVisible)
     var content by mutableStateOf(content)
 
-    var expandOnSwipe by mutableStateOf(false)
+    var expandOnSwipe by mutableStateOf(true)
         private set
 
     @OptIn(ExperimentalMaterial3Api::class)
-    fun show(expandOnSwipe: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
+    fun show(expandOnSwipe: Boolean = true, content: @Composable ColumnScope.() -> Unit) {
         this.expandOnSwipe = expandOnSwipe
         isVisible = true
         this.content = content
@@ -83,11 +83,11 @@ fun BottomSheetMenu(
     if (state.isVisible) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         val windowHeight = LocalWindowInfo.current.containerSize.height
-        var fraction by remember(state.content) { mutableFloatStateOf(0.7f) }
+        var fraction by remember(state.content) { mutableFloatStateOf(0.6f) }
         fun resize(delta: Float): Float {
             if (windowHeight <= 0) return 0f
             val previous = fraction
-            fraction = (previous - delta / windowHeight).coerceIn(0.7f, 1f)
+            fraction = (previous - delta / windowHeight).coerceIn(0.6f, 1f)
             return (previous - fraction) * windowHeight
         }
         val scrollConnection = remember(windowHeight, state.content) {

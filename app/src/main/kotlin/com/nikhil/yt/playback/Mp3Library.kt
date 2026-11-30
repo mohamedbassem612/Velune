@@ -72,6 +72,7 @@ constructor(
         }.getOrDefault(0L)
 
     /** Returns the uri of the mp3 if it still exists, otherwise forgets it and returns null. */
+    @Synchronized
     fun playableUri(id: String): Uri? {
         val stored = prefs.getString(id, null) ?: return null
         val uri = stored.toUri()
@@ -227,11 +228,42 @@ constructor(
         return uri
     }
 
+    @Synchronized
+    fun replaceArtwork(id: String, expected: Uri, source: File): Boolean {
+        if (prefs.getString(id, null) != expected.toString()) return false
+        if (expected.scheme == "file") {
+            writeAtomically(File(requireNotNull(expected.path)), source)
+            return true
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false
+
+        val resolver = context.contentResolver
+        val name = resolver.query(expected, arrayOf(MediaStore.Audio.Media.DISPLAY_NAME), null, null, null)
+            ?.use { if (it.moveToFirst()) it.getString(0) else null } ?: return false
+        val replacement = saveToMediaStore(name, source) ?: return false
+        if (!prefs.edit().putString(id, replacement.toString()).commit()) {
+            prefs.edit().putString(id, expected.toString()).apply()
+            runCatching { resolver.delete(replacement, null, null) }
+            return false
+        }
+        if (runCatching { resolver.delete(expected, null, null) }.getOrDefault(0) != 1) {
+            prefs.edit().putString(id, expected.toString()).commit()
+            runCatching { resolver.delete(replacement, null, null) }
+            return false
+        }
+        runCatching {
+            val values = ContentValues().apply { put(MediaStore.Audio.Media.DISPLAY_NAME, name) }
+            resolver.update(replacement, values, null, null)
+        }
+        return true
+    }
+
     /**
      * Forgets the song and deletes its mp3 file.
      * Returns the file uri when Android refuses the delete because this app does not own the file
      * (for example a file made before a reinstall): the user has to allow it, see [DownloadUtil].
      */
+    @Synchronized
     fun delete(id: String): Uri? {
         val stored = prefs.getString(id, null) ?: return null
         prefs.edit().remove(id).apply()
@@ -282,6 +314,11 @@ constructor(
     private fun saveToAppMusicDir(fileName: String, source: File): Uri? {
         val dir = context.getExternalFilesDir(Environment.DIRECTORY_MUSIC) ?: return null
         val target = File(dir, "$FOLDER_NAME/$fileName").apply { parentFile?.mkdirs() }
+        writeAtomically(target, source)
+        return Uri.fromFile(target)
+    }
+
+    private fun writeAtomically(target: File, source: File) {
         val atomic = android.util.AtomicFile(target)
         val stream = atomic.startWrite()
         try {
@@ -291,7 +328,6 @@ constructor(
             atomic.failWrite(stream)
             throw e
         }
-        return Uri.fromFile(target)
     }
 
     private fun sanitize(name: String): String =
