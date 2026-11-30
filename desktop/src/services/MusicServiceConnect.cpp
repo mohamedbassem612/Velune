@@ -68,7 +68,8 @@ void MusicService::setupConnect() {
             }
         }
         sleepUpdatedAt = now;
-        remote->publishRendererState(connectSnapshot());
+        if (remote->rendersLocally())
+            remote->publishRendererState(connectSnapshot());
     });
     connectTicker.setInterval(1000);
     connectTicker.start();

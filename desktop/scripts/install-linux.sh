@@ -1,7 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-package_dir=${1:-"$script_dir/../dist/linux-qml"}
+if [[ -f "$script_dir/runtime-manifest.json" ]]; then
+ default_package_dir="$script_dir"
+else
+ default_package_dir="$script_dir/../dist/linux-qml"
+fi
+package_dir=${1:-"$default_package_dir"}
 install_dir="$HOME/.local/lib/velune"
 if [[ ! -x "$package_dir/velune" || ! -x "$package_dir/velune-login" || ! -x "$package_dir/native/velune-audio" || ! -f "$package_dir/runtime-manifest.json" ]]; then
  echo 'Build and package the Qt Quick application first.' >&2; exit 1

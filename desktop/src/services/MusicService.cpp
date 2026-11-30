@@ -124,7 +124,7 @@ MusicService::MusicService(Library *l, ConnectClient *c, std::unique_ptr<IPlayba
         if (v > 0 && wantsPlayback)
             trace.mark(id, "first_position_proxy");
         current["position"] = double(v);
-        emit playbackChanged(current);
+        emit playbackChanged(current, true);
         tryCrossfade();
     });
     connect(engine.get(), &IPlaybackEngine::durationChanged, this, [this](PlaybackRequest id, qint64 v) {
@@ -382,11 +382,16 @@ void MusicService::savePlayback() {
     if (current.isEmpty() || !preparedTransfer.isEmpty())
         return;
     // Store metadata only: never persist expiring audio URLs or Connect ownership.
-    QJsonArray items;
-    for (auto value : current["queue"].toArray())
-        items.append(Track::fromWire(value.toObject()).wire());
+    const auto sourceQueue = current.value("queue").toArray();
+    if (sourceQueue != checkpointSourceQueue) {
+        QJsonArray sanitized;
+        for (const auto &value : sourceQueue)
+            sanitized.append(Track::fromWire(value.toObject()).wire());
+        checkpointSourceQueue = sourceQueue;
+        checkpointQueue = sanitized;
+    }
     QJsonObject snapshot{{"schema", 1},
-                         {"queue", items},
+                         {"queue", checkpointQueue},
                          {"index", current["index"].toInt(-1)},
                          {"position", current["position"]},
                          {"duration", current["duration"]},
@@ -394,12 +399,12 @@ void MusicService::savePlayback() {
                          {"repeat", repeatMode},
                          {"speed", current["speed"].toDouble(1)},
                          {"volume", double(engine->volume())}};
-    const auto bytes = QJsonDocument(snapshot).toJson(QJsonDocument::Compact);
-    if (bytes == savedPlayback && QFileInfo::exists(library->directory() + "/last-playback.json"))
+    if (snapshot == savedPlayback && QFileInfo::exists(library->directory() + "/last-playback.json"))
         return;
+    const auto bytes = QJsonDocument(snapshot).toJson(QJsonDocument::Compact);
     QSaveFile file(library->directory() + "/last-playback.json");
     if (file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size() && file.commit())
-        savedPlayback = bytes;
+        savedPlayback = snapshot;
 }
 void MusicService::restorePlayback() {
     QFile file(library->directory() + "/last-playback.json");

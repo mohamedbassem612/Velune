@@ -41,7 +41,7 @@ Connect provides a TLS coordinator and renderer, mutual certificate identities, 
 Qt 6.4 development packages, OpenSSL and QtKeychain are required. On Ubuntu 24.04:
 
 ```sh
-sudo apt-get install build-essential cmake ffmpeg qt6-base-dev qt6-declarative-dev qt6-webengine-dev libqt6keychain1 qtkeychain-qt6-dev libssl-dev \
+sudo apt-get install build-essential cmake ffmpeg libqt6svg6 qt6-base-dev qt6-declarative-dev qt6-webengine-dev libqt6keychain1 qtkeychain-qt6-dev libssl-dev \
   qml6-module-qtqml qml6-module-qtqml-models qml6-module-qtqml-workerscript \
   qml6-module-qtquick qml6-module-qtquick-window qml6-module-qtquick-controls \
   qml6-module-qtquick-templates qml6-module-qtquick-layouts qml6-module-qtquick-dialogs \
@@ -61,7 +61,7 @@ git clone https://github.com/mohamedbassem612/Velune.git
 cd Velune/desktop
 
 sudo apt-get update
-sudo apt-get install -y build-essential cmake ffmpeg qt6-base-dev qt6-declarative-dev \
+sudo apt-get install -y build-essential cmake ffmpeg libqt6svg6 qt6-base-dev qt6-declarative-dev \
   qt6-webengine-dev qtkeychain-qt6-dev libssl-dev \
   qml6-module-qtqml qml6-module-qtqml-models qml6-module-qtqml-workerscript \
   qml6-module-qtquick qml6-module-qtquick-window qml6-module-qtquick-controls \

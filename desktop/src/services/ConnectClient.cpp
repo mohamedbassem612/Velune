@@ -355,8 +355,9 @@ void ConnectClient::publishLibrary(bool retryPending) {
     const auto snapshot = library->snapshot();
     if (snapshot == publishedLibrary && (!retryPending || libraryExchange.isEmpty()))
         return;
+    if (snapshot != publishedLibrary || libraryExchange.isEmpty())
+        libraryExchange = uuid();
     publishedLibrary = snapshot;
-    libraryExchange = uuid();
     send({{"type", "library"}, {"exchangeId", libraryExchange}, {"snapshot", snapshot}});
 }
 bool ConnectClient::decodeFrame(QByteArray &buf, qint64 &seq, QJsonObject &m, QString &err) {

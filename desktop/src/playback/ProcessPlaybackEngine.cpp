@@ -63,8 +63,13 @@ void ProcessPlaybackEngine::load(const QUrl &src, PlaybackRequest ticket) {
     auto child = process;
     auto env = QProcessEnvironment::systemEnvironment();
     const auto libs = QCoreApplication::applicationDirPath() + "/native/lib";
+#ifdef Q_OS_WIN
+    env.insert("PATH", QDir::toNativeSeparators(libs) + ';' + env.value("PATH"));
+    env.insert("VELUNE_MPV_LIBRARY", libs + "/mpv-2.dll");
+#else
     env.insert("LD_LIBRARY_PATH", libs);
     env.insert("VELUNE_MPV_LIBRARY", libs + "/libmpv.so.2");
+#endif
     process->setProcessEnvironment(env);
     process->setProgram(executable());
     connect(child, &QProcess::readyReadStandardOutput, this, [this, child, ticket] {

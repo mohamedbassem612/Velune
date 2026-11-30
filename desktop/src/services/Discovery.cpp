@@ -78,26 +78,42 @@ Discovery::Discovery(QObject *parent) : QObject(parent) {
     udp.setSocketOption(QAbstractSocket::MulticastTtlOption, 255);
     unicast.bind(QHostAddress::AnyIPv4, quint16(0));
     unicast.setSocketOption(QAbstractSocket::MulticastTtlOption, 255);
-    for (auto *socket : {&udp, &unicast}) {
+    receiveTimer.setSingleShot(true);
+    connect(&receiveTimer, &QTimer::timeout, this, [this] {
+        const bool moreMulticast = readDatagrams(udp);
+        const bool moreUnicast = readDatagrams(unicast);
+        if (moreMulticast || moreUnicast)
+            receiveTimer.start();
+    });
+    for (auto *socket : {&udp, &unicast})
         connect(socket, &QUdpSocket::readyRead, this, [this, socket] {
-            while (socket->hasPendingDatagrams()) {
-                QByteArray p(int(socket->pendingDatagramSize()), 0);
-                QHostAddress source;
-                quint16 port = 0;
-                if (socket->readDatagram(p.data(), p.size(), &source, &port) < 0 ||
-                    !ConnectClient::localAddress(source))
-                    continue;
-                if (socket == &unicast &&
-                    (port != 5353 || number(p, 0) != unicastQueryId || !(number(p, 2) & 0x8000)))
-                    continue;
-                ingest(p);
-            }
+            if (!receiveTimer.isActive() && socket->hasPendingDatagrams())
+                receiveTimer.start();
         });
-    }
     timer.setInterval(5000);
     connect(&timer, &QTimer::timeout, this, &Discovery::refresh);
     timer.start();
     QTimer::singleShot(0, this, &Discovery::refresh);
+}
+bool Discovery::readDatagrams(QUdpSocket &socket) {
+    // Let Qt process window events even when the LAN keeps the receive queue full.
+    for (int remaining = 32; remaining > 0 && socket.hasPendingDatagrams(); --remaining) {
+        const auto size = socket.pendingDatagramSize();
+        if (size < 0)
+            return false;
+        QByteArray p(int(size), 0);
+        QHostAddress source;
+        quint16 port = 0;
+        if (socket.readDatagram(p.data(), p.size(), &source, &port) < 0)
+            return false;
+        if (!ConnectClient::localAddress(source))
+            continue;
+        if (&socket == &unicast &&
+            (port != 5353 || number(p, 0) != unicastQueryId || !(number(p, 2) & 0x8000)))
+            continue;
+        ingest(p);
+    }
+    return socket.hasPendingDatagrams();
 }
 void Discovery::query(const QString &name, quint16 type) {
     const auto encoded = encodedName(name);
@@ -138,13 +154,24 @@ void Discovery::refresh() {
     announce();
     query("_velune-player._tcp.local", 12);
     auto now = QDateTime::currentMSecsSinceEpoch();
+    QSet<QString> missingAddresses;
     for (auto it = records.begin(); it != records.end();) {
-        if (now - it->seen > 20000)
+        if (now - it->seen > 20000) {
             it = records.erase(it);
-        else
-            ++it;
+            continue;
+        }
+        // Follow up once per refresh, after the rest of each answer has been read.
+        if (!it->port || it->target.isEmpty())
+            query(it.key(), 33);
+        if (!it->protocol || it->id.isEmpty())
+            query(it.key(), 16);
+        if (!it->target.isEmpty() && !addresses.contains(it->target))
+            missingAddresses.insert(it->target);
+        ++it;
     }
-    emit changed();
+    for (const auto &target : missingAddresses)
+        query(target, 1);
+    notifyDevicesChanged();
 }
 QList<Device> Discovery::devices() const {
     QList<Device> result;
@@ -156,6 +183,13 @@ QList<Device> Discovery::devices() const {
     }
     return result;
 }
+void Discovery::notifyDevicesChanged() {
+    auto current = devices();
+    if (current != publishedDevices) {
+        publishedDevices = std::move(current);
+        emit changed();
+    }
+}
 void Discovery::ingest(const QByteArray &p) {
     if (p.size() < 12)
         return;
@@ -163,15 +197,20 @@ void Discovery::ingest(const QByteArray &p) {
     int questions = number(p, 4), count = number(p, 6) + number(p, 8) + number(p, 10);
     if (questions > 128 || count > 512)
         return;
+    const bool response = number(p, 2) & 0x8000;
+    bool requested = false;
     for (int i = 0; i < questions; ++i) {
-        auto question = dnsName(p, offset);
-        if (!(number(p, 2) & 0x8000) && localPort &&
-            (question == "_velune-player._tcp.local" || question == "velune-" + localId.left(16) + ".local" ||
-             question == localInstance.toLower()))
-            announce();
+        const auto question = dnsName(p, offset);
         offset += 4;
-        if (offset > p.size())
+        if (question.isEmpty() || offset > p.size())
             return;
+        requested |= question == "_velune-player._tcp.local" ||
+                     question == "velune-" + localId.left(16) + ".local" || question == localInstance.toLower();
+    }
+    if (!response) {
+        if (localPort && requested)
+            announce();
+        return;
     }
     for (int i = 0; i < count; ++i) {
         auto name = dnsName(p, offset);
@@ -195,10 +234,6 @@ void Discovery::ingest(const QByteArray &p) {
                 if (r.name.isEmpty())
                     r.name = instance.section("._velune-player", 0, 0);
                 r.seen = QDateTime::currentMSecsSinceEpoch();
-                if (!r.port || r.target.isEmpty())
-                    query(instance, 33);
-                if (!r.protocol || r.id.isEmpty())
-                    query(instance, 16);
             }
         } else if ((type == 33 || type == 16) && name != ownInstance &&
                    name.endsWith("._velune-player._tcp.local")) {
@@ -213,8 +248,6 @@ void Discovery::ingest(const QByteArray &p) {
                 r.port = number(p, offset + 4);
                 at = offset + 6;
                 r.target = dnsName(p, at);
-                if (!addresses.contains(r.target))
-                    query(r.target, 1);
             }
             if (type == 16)
                 while (at < end) {
@@ -247,7 +280,7 @@ void Discovery::ingest(const QByteArray &p) {
         }
         offset = end;
     }
-    emit changed();
+    notifyDevicesChanged();
 }
 void Discovery::advertise(QString identity, quint16 port, QString name) {
     if (localPort && (identity != localId || port != localPort))

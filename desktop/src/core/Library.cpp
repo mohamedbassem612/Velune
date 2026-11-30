@@ -54,6 +54,7 @@ Library::Library(QString directory, QObject *parent) : QObject(parent), root(std
     QFile m(root + "/media.json");
     if (m.open(QIODevice::ReadOnly))
         files = QJsonDocument::fromJson(m.readAll()).object();
+    indexLikes();
 }
 bool Library::save() {
     QSaveFile f(root + "/library.json");
@@ -85,12 +86,18 @@ QList<Track> Library::tracks(bool likedOnly) const {
     return result.values();
 }
 bool Library::liked(const QString &id) const {
+    return likedTracks.value(id);
+}
+void Library::indexLikes() {
+    likedTracks.clear();
     for (auto v : data["likes"].toArray()) {
-        auto o = v.toObject();
-        if (o["track"].toObject()["id"] == id)
-            return o["liked"].toBool();
+        const auto record = v.toObject();
+        const auto track = record["track"].toObject();
+        const auto id = track["id"];
+        // Keep the first record for legacy files with duplicate IDs.
+        if (id.isString() && !likedTracks.contains(id.toString()))
+            likedTracks.insert(id.toString(), record["liked"].toBool());
     }
-    return false;
 }
 void Library::setLiked(const Track &track, bool value) {
     if (track.id.isEmpty())
@@ -112,6 +119,7 @@ void Library::setLiked(const Track &track, bool value) {
         data = before;
         return;
     }
+    indexLikes();
     emit changed();
 }
 void Library::importTracks(const QList<Track> &items, bool value) {
@@ -144,6 +152,7 @@ void Library::importTracks(const QList<Track> &items, bool value) {
             data = before;
             return;
         }
+        indexLikes();
         emit changed();
     }
 }
@@ -195,6 +204,7 @@ void Library::rememberTracks(const QList<Track> &tracks, bool newTracksLiked) {
         data = before;
         return;
     }
+    indexLikes();
     emit changed();
 }
 QString Library::putPlaylist(QString id, QString name, const QList<Track> &tracks, QString browseId,
@@ -339,6 +349,7 @@ bool Library::merge(const QJsonObject &remote) {
             data = before;
             return false;
         }
+        indexLikes();
         emit changed();
     }
     return true;

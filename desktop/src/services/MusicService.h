@@ -95,7 +95,7 @@ class MusicService : public QObject {
     void suggestionsReady(QJsonObject suggestions);
     void collectionLoaded(QString token, QList<velune::Track> tracks);
     void collectionFailed(QString token, QString reason);
-    void playbackChanged(QJsonObject state);
+    void playbackChanged(QJsonObject state, bool positionOnly = false);
     void message(QString message);
 
   private:
@@ -118,7 +118,8 @@ class MusicService : public QObject {
     qint64 sleepUpdatedAt = 0;
     QTimer prepareNext;
     QTimer playbackSaveTimer;
-    QByteArray savedPlayback;
+    QJsonArray checkpointSourceQueue, checkpointQueue;
+    QJsonObject savedPlayback;
     std::unique_ptr<AudioStream> stream, preparedStream, retiringStream;
     quint64 fadeToken = 0;
     int fadeIndex = -1;

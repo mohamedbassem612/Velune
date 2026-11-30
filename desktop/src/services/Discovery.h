@@ -8,6 +8,7 @@ namespace velune {
 struct Device {
     QString name, host, id;
     quint16 port = 0;
+    bool operator==(const Device &) const = default;
 };
 class Discovery : public QObject {
     Q_OBJECT
@@ -23,7 +24,7 @@ class Discovery : public QObject {
 
   private:
     QUdpSocket udp, unicast;
-    QTimer timer;
+    QTimer timer, receiveTimer;
     QSet<int> multicastInterfaces;
     struct Record {
         QString target, name, id;
@@ -33,9 +34,12 @@ class Discovery : public QObject {
     };
     QMap<QString, Record> records;
     QMap<QString, QString> addresses;
+    QList<Device> publishedDevices;
     QString localId, localName, localInstance;
     quint16 localPort = 0;
     void announce(quint32 ttl = 120);
     void query(const QString &name, quint16 type);
+    bool readDatagrams(QUdpSocket &socket);
+    void notifyDevicesChanged();
 };
 } // namespace velune

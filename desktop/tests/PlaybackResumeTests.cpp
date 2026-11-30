@@ -97,7 +97,10 @@ class PlaybackResumeTests : public QObject {
             MusicService music(&library, &client, std::move(engine));
             music.play({first, last}, 1);
             QCOMPARE(fake->loads, 1);
+            QSignalSpy playbackUpdates(&music, &MusicService::playbackChanged);
             fake->progress(73456);
+            QCOMPARE(playbackUpdates.size(), 1);
+            QVERIFY(playbackUpdates.takeFirst().at(1).toBool());
             music.action("pause");
             music.command({{"name", "shuffle"}, {"enabled", true}});
             music.command({{"name", "repeat"}, {"mode", 2}});

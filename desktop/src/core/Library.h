@@ -1,4 +1,5 @@
 #pragma once
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QMap>
@@ -50,6 +51,8 @@ class Library : public QObject {
   private:
     QString root;
     QJsonObject data, files;
+    QHash<QString, bool> likedTracks;
+    void indexLikes();
     bool save();
 };
 bool newerVersion(const QJsonObject &a, const QJsonObject &b);

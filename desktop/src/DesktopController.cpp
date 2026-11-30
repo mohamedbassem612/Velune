@@ -9,14 +9,30 @@ namespace velune {
 DesktopController::DesktopController(Library *l, MusicService *m, ConnectClient *c, Discovery *d, QObject *p)
     : QObject(p), library(l), music(m), connectClient(c), discovery(d) {
     backup = new BackupService(l->directory(), this);
-    auto update = [this] { refresh(); };
-    connect(l, &Library::changed, this, update);
+    catalogRefreshTimer.setSingleShot(true);
+    connect(&catalogRefreshTimer, &QTimer::timeout, this, &DesktopController::refreshCatalog);
+    const auto scheduleCatalogRefresh = [this] {
+        if (!catalogRefreshTimer.isActive())
+            catalogRefreshTimer.start();
+    };
     connect(l, &Library::error, this, &DesktopController::notification);
-    connect(m->libraryCatalog(), &LibraryCatalog::changed, this, update);
-    connect(m->libraryCatalog(), &LibraryCatalog::busyChanged, this, update);
-    connect(m, &MusicService::authenticationChanged, this, update);
-    connect(m, &MusicService::loginPendingChanged, this, update);
-    connect(m, &MusicService::playbackChanged, this, [this](QJsonObject state) {
+    connect(m->libraryCatalog(), &LibraryCatalog::changed, this, scheduleCatalogRefresh);
+    connect(m->libraryCatalog(), &LibraryCatalog::busyChanged, this, [this](bool busy) {
+        view["refreshing"] = busy;
+        emit changed();
+    });
+    const auto updateAccount = [this] {
+        refreshAccount();
+        emit changed();
+    };
+    connect(m, &MusicService::authenticationChanged, this, updateAccount);
+    connect(m, &MusicService::loginPendingChanged, this, updateAccount);
+    connect(m, &MusicService::playbackChanged, this, [this](QJsonObject state, bool positionOnly) {
+        if (positionOnly) {
+            playbackBasePosition = state["position"].toDouble();
+            emit playbackPositionChanged();
+            return;
+        }
         if (connectClient->connected() && !connectClient->rendersLocally() && state["playing"].toBool() &&
             state["playbackState"].toInt(3) == 3) {
             remotePosition.restart();
@@ -26,12 +42,7 @@ DesktopController::DesktopController(Library *l, MusicService *m, ConnectClient 
             remotePosition.invalidate();
             progressTimer.stop();
         }
-        view["playback"] = state;
-        auto song = state["song"].toObject();
-        song["artwork"] = artwork(song.toVariantMap());
-        song["artist"] = Track::fromWire(song).artist;
-        song["liked"] = library->liked(song["id"].toString());
-        view["song"] = song;
+        updatePlaybackView(state);
         emit changed();
         emit playbackPositionChanged();
     });
@@ -42,8 +53,20 @@ DesktopController::DesktopController(Library *l, MusicService *m, ConnectClient 
         emit playbackPositionChanged();
     });
     connect(m, &MusicService::message, this, &DesktopController::notification);
-    connect(m->downloads(), &DownloadService::changed, this, update);
-    connect(m->cacheStorage(), &CacheStorage::changed, this, update);
+    connect(m->downloads(), &DownloadService::changed, this, [this, scheduleCatalogRefresh] {
+        const auto downloads = downloadsView();
+        if (downloads["items"] != view["downloads"].toObject()["items"])
+            scheduleCatalogRefresh();
+        view["downloads"] = downloads;
+        emit changed();
+    });
+    connect(m->cacheStorage(), &CacheStorage::changed, this, [this, scheduleCatalogRefresh] {
+        const auto cache = music->cacheStorage()->state();
+        if (cache == view["cache"].toObject())
+            return;
+        view["cache"] = cache;
+        scheduleCatalogRefresh();
+    });
     connect(backup, &BackupService::message, this, &DesktopController::notification);
     connect(backup, &BackupService::previewReady, this, [this] {
         view["restorePreview"] = backup->preview();
@@ -53,12 +76,17 @@ DesktopController::DesktopController(Library *l, MusicService *m, ConnectClient 
     connect(m->downloads(), &DownloadService::folderRequired, this,
             &DesktopController::downloadFolderRequired);
     connect(c, &ConnectClient::error, this, &DesktopController::notification);
-    connect(c, &ConnectClient::statusChanged, this, [this](QString text) {
+    const auto updateConnections = [this] {
+        refreshConnections();
+        emit changed();
+        emit playbackPositionChanged();
+    };
+    connect(c, &ConnectClient::statusChanged, this, [this, updateConnections](QString text) {
         view["connection"] = text;
-        refresh();
+        updateConnections();
     });
-    connect(c, &ConnectClient::stateChanged, this, update);
-    connect(d, &Discovery::changed, this, update);
+    connect(c, &ConnectClient::stateChanged, this, updateConnections);
+    connect(d, &Discovery::changed, this, updateConnections);
     connect(m->searchSystem(), &SearchEngine::pageReady, this, [this](QJsonObject page, bool) {
         auto items = page["items"].toArray();
         if (items.isEmpty())
@@ -74,8 +102,11 @@ DesktopController::DesktopController(Library *l, MusicService *m, ConnectClient 
         view["searchBusy"] = busy;
         emit changed();
     });
-    connect(m->searchSystem(), &SearchEngine::settingsChanged, this, update);
-    connect(m->searchSystem(), &SearchEngine::historyChanged, this, update);
+    connect(m->searchSystem(), &SearchEngine::settingsChanged, this, scheduleCatalogRefresh);
+    connect(m->searchSystem(), &SearchEngine::historyChanged, this, [this] {
+        view["history"] = QJsonArray::fromStringList(music->searchSystem()->history());
+        emit changed();
+    });
     connect(m, &MusicService::suggestionsReady, this, [this](QJsonObject suggestions) {
         view["suggestions"] = suggestions;
         emit changed();
@@ -102,7 +133,14 @@ DesktopController::DesktopController(Library *l, MusicService *m, ConnectClient 
         emit changed();
         emit notification(reason);
     });
-    refresh();
+    view["refreshing"] = music->libraryCatalog()->busy();
+    view["cache"] = music->cacheStorage()->state();
+    view["systemFont"] = QFontDatabase::systemFont(QFontDatabase::GeneralFont).family();
+    view["version"] = QCoreApplication::applicationVersion();
+    view["history"] = QJsonArray::fromStringList(music->searchSystem()->history());
+    refreshAccount();
+    refreshConnections();
+    refreshCatalog();
 }
 QString DesktopController::artwork(QVariantMap map) const {
     auto id = map["id"].toString();
@@ -141,7 +179,18 @@ QList<Track> DesktopController::tracks(QJsonArray items) const {
     }
     return list;
 }
-void DesktopController::refresh() {
+QJsonObject DesktopController::downloadsView() const {
+    auto downloads = music->downloads()->state();
+    downloads["items"] = decorate(downloads["items"].toArray());
+    return downloads;
+}
+void DesktopController::refreshAccount() {
+    view["account"] = music->accountName();
+    view["email"] = music->accountEmail();
+    view["loggedIn"] = music->loggedIn();
+    view["loginPending"] = music->loginPending();
+}
+void DesktopController::refreshCatalog() {
     auto catalog = music->libraryCatalog();
     view["library"] =
         decorate(catalog->entries(section, scope, sort, descending, music->searchSystem()->settings()));
@@ -151,22 +200,16 @@ void DesktopController::refresh() {
     view["home"] = decorate(home);
     view["playlists"] = decorate(catalog->entries("playlists", "all", "added", true));
     view["stats"] = catalog->statistics();
-    auto downloads = music->downloads()->state();
-    downloads["items"] = decorate(downloads["items"].toArray());
-    view["downloads"] = downloads;
-    view["cache"] = music->cacheStorage()->state();
+    view["downloads"] = downloadsView();
     view["results"] = decorate(display);
     view["collection"] = decorate(view["collection"].toArray());
-    view["account"] = music->accountName();
-    view["email"] = music->accountEmail();
-    view["loggedIn"] = music->loggedIn();
-    view["loginPending"] = music->loginPending();
-    view["refreshing"] = catalog->busy();
     view["settings"] = music->searchSystem()->settings();
     view["preferences"] = catalog->preferences();
-    view["systemFont"] = QFontDatabase::systemFont(QFontDatabase::GeneralFont).family();
-    view["version"] = QCoreApplication::applicationVersion();
-    view["history"] = QJsonArray::fromStringList(music->searchSystem()->history());
+    updatePlaybackView(music->playback());
+    emit changed();
+    emit playbackPositionChanged();
+}
+void DesktopController::refreshConnections() {
     const auto outputs = connectClient->peerInfo();
     view["renderer"] = connectClient->rendererName();
     view["connected"] = connectClient->connected();
@@ -188,18 +231,19 @@ void DesktopController::refresh() {
             {"id", device.id}, {"host", device.host}, {"port", device.port}, {"name", device.name}});
     }
     view["devices"] = devices;
-    view["playback"] = music->playback();
-    auto song = music->playback()["song"].toObject();
+}
+void DesktopController::updatePlaybackView(const QJsonObject &state) {
+    playbackBasePosition = state["position"].toDouble();
+    view["playback"] = state;
+    auto song = state["song"].toObject();
     song["artwork"] = artwork(song.toVariantMap());
     song["artist"] = Track::fromWire(song).artist;
     song["liked"] = library->liked(song["id"].toString());
     view["song"] = song;
-    emit changed();
-    emit playbackPositionChanged();
 }
 qreal DesktopController::playbackPosition() const {
     const auto state = view["playback"].toObject();
-    const auto position = state["position"].toDouble();
+    const auto position = playbackBasePosition;
     if (remotePosition.isValid() && connectClient->connected() && !connectClient->rendersLocally()) {
         const auto advance = qBound(qint64(0), remotePosition.elapsed(), qint64(2000)) * state["speed"].toDouble(1);
         const auto duration = state["duration"].toDouble();
@@ -297,7 +341,9 @@ void DesktopController::action(QString name, QVariantMap args) {
         scope = a["scope"].toString(scope);
         sort = a["sort"].toString(sort);
         descending = a["descending"].toBool(descending);
-        refresh();
+        view["library"] = decorate(music->libraryCatalog()->entries(
+            section, scope, sort, descending, music->searchSystem()->settings()));
+        emit changed();
     } else if (name == "search") {
         query = a["query"].toString(query);
         filter = a["filter"].toString(filter);

@@ -1,4 +1,6 @@
+#include "services/Discovery.h"
 #include "services/MusicService.h"
+#include <QDataStream>
 #include <QFile>
 #include <QTemporaryDir>
 #include <QtTest>
@@ -86,13 +88,13 @@ class HandoverEngine : public IPlaybackEngine {
         return playing ? PlaybackState::Playing : PlaybackState::Paused;
     }
 };
-struct Device {
+struct PlaybackDevice {
     QTemporaryDir data;
     Library library{data.path()};
     ConnectClient client{&library};
     HandoverEngine *audio = new HandoverEngine;
     MusicService music{&library, &client, std::unique_ptr<IPlaybackEngine>(audio)};
-    Device() {
+    PlaybackDevice() {
         // Keep authentication/keyring restoration outside this isolated protocol test.
         QCoreApplication::removePostedEvents(music.findChild<EmbeddedSession *>(), QEvent::MetaCall);
     }
@@ -121,8 +123,95 @@ class ConnectHandoverTests : public QObject {
         return result;
     }
   private slots:
+    void likedLookupTracksSavedLibraryChanges() {
+        QTemporaryDir localData, remoteData;
+        QVERIFY(localData.isValid());
+        QVERIFY(remoteData.isValid());
+        const auto items = tracks();
+        Library local(localData.path()), remote(remoteData.path());
+        local.setLiked(items[0], true);
+        local.importTracks({items[1]}, false);
+        local.rememberTracks({items[2]}, true);
+        QVERIFY(local.liked(items[0].id));
+        QVERIFY(!local.liked(items[1].id));
+        QVERIFY(local.liked(items[2].id));
+
+        QVERIFY(remote.merge(local.snapshot()));
+        remote.setLiked(items[0], false);
+        remote.setLiked(items[1], true);
+        QVERIFY(local.merge(remote.snapshot()));
+        QVERIFY(!local.liked(items[0].id));
+        QVERIFY(local.liked(items[1].id));
+
+        Library reopened(localData.path());
+        QVERIFY(!reopened.liked(items[0].id));
+        QVERIFY(reopened.liked(items[1].id));
+        QVERIFY(reopened.liked(items[2].id));
+    }
+    void discoveryOnlyNotifiesWhenDevicesChange() {
+        Discovery discovery;
+        QSignalSpy changes(&discovery, &Discovery::changed);
+        auto name = [](const QByteArray &domain) {
+            QByteArray encoded;
+            for (const auto &label : domain.split('.')) {
+                encoded.append(char(label.size()));
+                encoded.append(label);
+            }
+            return encoded.append('\0');
+        };
+        const auto service = name("_velune-player._tcp.local");
+        const auto instance = name("Test player._velune-player._tcp.local");
+        const auto host = name("test-player.local");
+        const QByteArray identity(64, 'a');
+        const QByteArray txt = QByteArray(1, 67) + "id=" + identity + QByteArray(1, 10) + "protocol=4";
+        auto header = [](char answers) {
+            QByteArray packet(12, 0);
+            packet[2] = char(0x84);
+            packet[7] = answers;
+            return packet;
+        };
+        auto record = [](QByteArray &packet, const QByteArray &owner, quint16 type, quint32 ttl,
+                         const QByteArray &data) {
+            QDataStream stream(&packet, QIODevice::Append);
+            stream.writeRawData(owner.constData(), owner.size());
+            stream << type << quint16(1) << ttl << quint16(data.size());
+            stream.writeRawData(data.constData(), data.size());
+        };
+        auto unrelated = header(1);
+        record(unrelated, name("printer.local"), 1, 120, QByteArray::fromHex("c0a80103"));
+        discovery.ingest(unrelated);
+        QCOMPARE(changes.size(), 0);
+
+        auto peer = header(3);
+        record(peer, service, 12, 120, instance);
+        record(peer, instance, 33, 120, QByteArray::fromHex("000000003039") + host);
+        record(peer, instance, 16, 120, txt);
+        discovery.ingest(peer);
+        QVERIFY(discovery.devices().isEmpty());
+        QCOMPARE(changes.size(), 0);
+
+        auto address = header(1);
+        record(address, host, 1, 120, QByteArray::fromHex("c0a80102"));
+        discovery.ingest(address);
+        QCOMPARE(discovery.devices().size(), 1);
+        QCOMPARE(discovery.devices().first().id, QString::fromLatin1(identity));
+        QCOMPARE(discovery.devices().first().host, QString("192.168.1.2"));
+        QCOMPARE(changes.size(), 1);
+        for (int i = 0; i < 40; ++i) {
+            discovery.ingest(peer);
+            discovery.ingest(address);
+            discovery.ingest(unrelated);
+        }
+        QCOMPARE(changes.size(), 1);
+
+        auto goodbye = header(1);
+        record(goodbye, service, 12, 0, instance);
+        discovery.ingest(goodbye);
+        QVERIFY(discovery.devices().isEmpty());
+        QCOMPARE(changes.size(), 2);
+    }
     void threeDevicesShareRendererTrackAndSeek() {
-        Device coordinator, phone, computer;
+        PlaybackDevice coordinator, phone, computer;
         const auto songs = tracks();
         for (auto device : {&coordinator, &phone, &computer})
             device->cache(songs);
@@ -162,7 +251,7 @@ class ConnectHandoverTests : public QObject {
         QVERIFY(computer.audio->playing);
     }
     void roundTripAndAndroidCommands() {
-        Device host, source;
+        PlaybackDevice host, source;
         auto songs = tracks();
         host.cache(songs);
         source.cache(songs);
@@ -197,7 +286,7 @@ class ConnectHandoverTests : public QObject {
         QTRY_COMPARE(source.music.playback()["index"].toInt(), 0);
     }
     void waitsForReleaseAndIgnoresStaleAcknowledgement() {
-        Device host, source;
+        PlaybackDevice host, source;
         auto songs = tracks();
         host.cache(songs);
         source.cache(songs);
@@ -215,7 +304,7 @@ class ConnectHandoverTests : public QObject {
         QVERIFY(!source.audio->playing);
     }
     void transfersPeerAudioBeforeReleasingSource() {
-        Device host, source;
+        PlaybackDevice host, source;
         auto songs = tracks();
         source.cache(songs);
         source.music.play(songs);
@@ -231,7 +320,7 @@ class ConnectHandoverTests : public QObject {
         QVERIFY(QFileInfo::exists(host.audio->source().toLocalFile()));
     }
     void releaseTimeoutStaysPausedAndCanRetry() {
-        Device host, source;
+        PlaybackDevice host, source;
         auto songs = tracks();
         host.cache(songs);
         source.cache(songs);
@@ -254,7 +343,7 @@ class ConnectHandoverTests : public QObject {
         QVERIFY(!source.audio->playing);
     }
     void pausedTransferAndControllerDisconnect() {
-        Device host, source;
+        PlaybackDevice host, source;
         auto songs = tracks();
         host.cache(songs);
         source.cache(songs);
@@ -276,7 +365,7 @@ class ConnectHandoverTests : public QObject {
         QCOMPARE(host.music.playback()["queue"].toArray().size(), 3);
     }
     void preparationFailureKeepsSourceAndCanRetry() {
-        Device host, source;
+        PlaybackDevice host, source;
         auto songs = tracks();
         host.cache(songs);
         source.cache(songs);

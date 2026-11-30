@@ -96,6 +96,7 @@ copy(ROOT.parent/'LICENSE',notices/'Velune-GPL-3.0.txt')
 copy(ROOT/'THIRD_PARTY.md',notices/'THIRD_PARTY.md')
 if Path('/usr/share/doc/ffmpeg/copyright').is_file():
     copy(Path('/usr/share/doc/ffmpeg/copyright'),notices/'ffmpeg.copyright')
+copy(ROOT/'scripts/install-linux.sh',out/'install-linux.sh')
 manifest={str(f.relative_to(out)):hashlib.sha256(f.read_bytes()).hexdigest() for f in sorted(out.rglob('*')) if f.is_file()}
 (out/'runtime-manifest.json').write_text(json.dumps({'version':'0.3.0','sha256':manifest,'mainDependencies':main_deps},indent=2)+'\n')
 print('Packaged Qt Quick Velune:',out)
