@@ -113,8 +113,11 @@ $env:Path = "$package;$native;$env:SystemRoot/System32;$env:SystemRoot"
 $env:VELUNE_MPV_LIBRARY = "$native/mpv-2.dll"
 $env:VELUNE_AUDIO_OUTPUT = 'null'
 Remove-Item Env:QT_PLUGIN_PATH, Env:QML2_IMPORT_PATH, Env:QML_IMPORT_PATH -ErrorAction SilentlyContinue
-$version = & "$package/velune.exe" --version
-if ($version -notmatch '^Velune \d+\.\d+\.\d+$') { throw "Unexpected Velune version: $version" }
+# velune.exe is a GUI-subsystem app and cannot print to the console,
+# so verify --version through its exit code instead of captured output.
+$versionProcess = Start-Process -FilePath "$package/velune.exe" -ArgumentList '--version' -PassThru
+if (!$versionProcess.WaitForExit(30000)) { $versionProcess.Kill(); throw 'velune.exe --version did not exit within 30 seconds' }
+if ($versionProcess.ExitCode -ne 0) { throw "velune.exe --version exited with code $($versionProcess.ExitCode)" }
 $PSNativeCommandUseErrorActionPreference = $false
 $events = 'quit' | & "$package/native/velune-audio.exe" 2>&1
 $audioExitCode = $LASTEXITCODE
