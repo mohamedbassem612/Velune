@@ -12,17 +12,21 @@ New-Item -ItemType Directory $native, $tools, $notices | Out-Null
 $build = Join-Path $desktop 'build-windows'
 $installed = Join-Path $workspace 'installed'
 cmake --install $build --config Release --prefix $installed
+Write-Host "cmake --install staged under $installed :"
+Get-ChildItem -Recurse -Name $installed | ForEach-Object { Write-Host "  $_" }
 Copy-Item "$installed/bin/velune.exe", "$installed/bin/velune-login.exe" $package
 Copy-Item "$installed/native/velune-audio.exe" "$package/native/"
 $qt = $env:QT_ROOT_DIR
 $keychainDll = "$env:RUNNER_TEMP/qtkeychain/install/bin/qt6keychain.dll"
+Write-Host "QT_ROOT_DIR = $qt"
+Write-Host "qt6keychain.dll = $keychainDll (exists: $(Test-Path -LiteralPath $keychainDll))"
 Copy-Item $keychainDll $package
 # windeployqt resolves Qt6-prefixed DLL imports against the SDK bin directory.
 Copy-Item $keychainDll "$qt/bin/"
 $openssl = "$env:VCPKG_INSTALLATION_ROOT/installed/x64-windows"
 Copy-Item "$openssl/bin/libcrypto-3-x64.dll", "$openssl/bin/libssl-3-x64.dll" $package
 
-& "$qt/bin/windeployqt.exe" --release --no-compiler-runtime --include-plugins qsvg,qsvgicon --qmldir "$desktop/qml" "$package/velune.exe" "$package/velune-login.exe"
+& "$qt/bin/windeployqt.exe" --release --no-compiler-runtime --include-plugins 'qsvg,qsvgicon' --qmldir "$desktop/qml" "$package/velune.exe" "$package/velune-login.exe"
 
 $assets = @(
     @{
@@ -76,6 +80,18 @@ foreach ($asset in $assets) {
     }
 }
 
+# libmpv-2.dll hard-imports vulkan-1.dll; Windows ships no Vulkan loader unless a GPU
+# driver installed one, so LoadLibrary fails on CI runners and driverless machines.
+# Build the Khronos loader (UPDATE_DEPS fetches its pinned Vulkan-Headers) and ship it.
+$vulkan = "$env:RUNNER_TEMP/vulkan-loader"
+git clone --depth 1 --branch vulkan-sdk-1.4.363.0 https://github.com/KhronosGroup/Vulkan-Loader.git "$vulkan/source"
+cmake -S "$vulkan/source" -B "$vulkan/build" -G "Visual Studio 17 2022" -A x64 -DUPDATE_DEPS=ON -DBUILD_TESTS=OFF -DENABLE_WERROR=OFF
+cmake --build "$vulkan/build" --config Release --parallel 2
+$vulkanDll = Get-ChildItem "$vulkan/build" -Recurse -Filter vulkan-1.dll | Select-Object -First 1
+if (!$vulkanDll) { throw "vulkan-1.dll was not produced by the Vulkan-Loader build" }
+Copy-Item $vulkanDll.FullName $native
+Copy-Item "$vulkan/source/LICENSE.txt" "$notices/Vulkan-Loader.txt"
+
 $assets | ConvertTo-Json | Set-Content -Encoding utf8 "$notices/runtime-sources.json"
 Copy-Item "$desktop/../LICENSE", "$desktop/THIRD_PARTY.md", "$desktop/WINDOWS_DEPLOYMENT.md" $notices
 Copy-Item "$openssl/share/openssl/copyright" "$notices/OpenSSL.txt"
@@ -83,6 +99,7 @@ Copy-Item "$env:RUNNER_TEMP/qtkeychain/source/COPYING" "$notices/QtKeychain.txt"
 
 foreach ($path in @(
     'velune.exe', 'velune-login.exe', 'native/velune-audio.exe', 'native/lib/mpv-2.dll',
+    'native/lib/vulkan-1.dll',
     'Qt6Core.dll', 'platforms/qwindows.dll', 'QtWebEngineProcess.exe',
     'tools/ffmpeg.exe', 'tools/yt-dlp.exe', 'tools/deno.exe'
 )) {
@@ -102,6 +119,7 @@ $PSNativeCommandUseErrorActionPreference = $false
 $events = 'quit' | & "$package/native/velune-audio.exe" 2>&1
 $audioExitCode = $LASTEXITCODE
 $PSNativeCommandUseErrorActionPreference = $true
+$events | ForEach-Object { Write-Host "velune-audio: $_" }
 if ($audioExitCode -ne 0) { throw "The packaged audio helper exited with code ${audioExitCode}: $($events -join '; ')" }
 if ($events -notcontains '{"event":"initialized"}') { throw "The packaged libmpv did not initialize: $($events -join '; ')" }
 
