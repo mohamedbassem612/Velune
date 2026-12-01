@@ -92,7 +92,7 @@ foreach ($path in @(
 }
 
 # Verify the staged executables without resolving DLLs from the Qt SDK.
-$env:Path = "$native;$env:SystemRoot/System32;$env:SystemRoot"
+$env:Path = "$package;$native;$env:SystemRoot/System32;$env:SystemRoot"
 $env:VELUNE_MPV_LIBRARY = "$native/mpv-2.dll"
 $env:VELUNE_AUDIO_OUTPUT = 'null'
 Remove-Item Env:QT_PLUGIN_PATH, Env:QML2_IMPORT_PATH, Env:QML_IMPORT_PATH -ErrorAction SilentlyContinue
