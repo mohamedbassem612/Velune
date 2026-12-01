@@ -1,0 +1,123 @@
+name: Velune Desktop packages
+
+on:
+  push:
+    branches: [main]
+    paths: ['desktop/**', '.github/workflows/desktop-packages.yml']
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing release to attach both packages to (blank for Actions artifacts only)
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install build and runtime dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qt6-base-dev qt6-declarative-dev qt6-webengine-dev qtkeychain-qt6-dev libssl-dev \
+            libmpv2 ffmpeg libqt6svg6 qt6-image-formats-plugins qml6-module-qtqml qml6-module-qtqml-models \
+            qml6-module-qtqml-workerscript qml6-module-qtquick qml6-module-qtquick-window qml6-module-qtquick-controls \
+            qml6-module-qtquick-templates qml6-module-qtquick-layouts qml6-module-qtquick-dialogs \
+            qml6-module-qtquick-nativestyle qml6-module-qtquick-shapes qml6-module-qtwebengine \
+            qml6-module-qtwebchannel qml6-module-qt-labs-folderlistmodel
+      - name: Build Desktop
+        run: bash desktop/scripts/build-linux.sh
+        env:
+          CMAKE_BUILD_PARALLEL_LEVEL: '2'
+      - name: Package Ubuntu x86_64
+        run: |
+          runtime="$RUNNER_TEMP/velune-mpv"
+          mkdir -p "$runtime" "$RUNNER_TEMP/dist"
+          mpv=/usr/lib/x86_64-linux-gnu/libmpv.so.2
+          cp -L "$mpv" "$runtime/libmpv.so.2"
+          ldd "$mpv" | awk '/=> \// {print $1, $3}' | while read -r name path; do
+            case "$name" in
+              libc.so.*|libm.so.*|libdl.so.*|libpthread.so.*|librt.so.*|ld-linux*) continue ;;
+            esac
+            cp -L "$path" "$runtime/$name"
+          done
+          python3 desktop/scripts/install-playback-tools.py "$RUNNER_TEMP/velune-tools"
+          python3 desktop/scripts/package-linux.py --audio-runtime "$runtime" \
+            --tools "$RUNNER_TEMP/velune-tools" --output "$RUNNER_TEMP/dist/Velune-Desktop"
+          tar -C "$RUNNER_TEMP/dist" -czf "$RUNNER_TEMP/Velune-Desktop-linux-x86_64.tar.gz" Velune-Desktop
+          gzip -t "$RUNNER_TEMP/Velune-Desktop-linux-x86_64.tar.gz"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Velune-Desktop-linux-x86_64
+          path: ${{ runner.temp }}/Velune-Desktop-linux-x86_64.tar.gz
+          if-no-files-found: error
+
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          arch: win64_msvc2022_64
+          modules: qtwebengine qtwebchannel qtpositioning
+      - name: Install OpenSSL and build QtKeychain
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          & "$env:VCPKG_INSTALLATION_ROOT/vcpkg.exe" install openssl:x64-windows
+          $keychain = "$env:RUNNER_TEMP/qtkeychain"
+          git clone --depth 1 --branch 0.15.0 https://github.com/frankosterfeld/qtkeychain.git "$keychain/source"
+          $options = @("-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR", "-DCMAKE_INSTALL_PREFIX=$keychain/install", "-DBUILD_WITH_QT6=ON", "-DBUILD_TRANSLATIONS=OFF", "-DBUILD_TESTING=OFF")
+          cmake -S "$keychain/source" -B "$keychain/build" -G "Visual Studio 17 2022" -A x64 @options
+          cmake --build "$keychain/build" --config Release --parallel 2
+          cmake --install "$keychain/build" --config Release
+      - name: Build Desktop
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $prefix = "$env:QT_ROOT_DIR;$env:RUNNER_TEMP/qtkeychain/install"
+          $openssl = "$env:VCPKG_INSTALLATION_ROOT/installed/x64-windows"
+          cmake -S desktop -B desktop/build-windows -G "Visual Studio 17 2022" -A x64 "-DCMAKE_PREFIX_PATH=$prefix" "-DCMAKE_CXX_FLAGS=/utf-8" "-DOPENSSL_ROOT_DIR=$openssl"
+          cmake --build desktop/build-windows --config Release --parallel 2
+      - name: Package Windows x64
+        shell: pwsh
+        run: ./desktop/scripts/package-windows.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Velune-Desktop-windows-x64
+          path: ${{ runner.temp }}/Velune-Desktop-windows-x64.zip
+          if-no-files-found: error
+
+  release:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.release_tag != ''
+    needs: [linux, windows]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: Velune-Desktop-*
+          path: dist
+          merge-multiple: true
+      - name: Attach packages to the existing release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          target=$(git rev-parse --verify "refs/tags/$RELEASE_TAG^{commit}")
+          git diff --exit-code "$target" HEAD -- desktop/CMakeLists.txt desktop/src desktop/native desktop/qml desktop/assets
+          gh release view "$RELEASE_TAG" --json isDraft --jq '.isDraft' | grep -Fx false
+          gh release upload "$RELEASE_TAG" dist/Velune-Desktop-linux-x86_64.tar.gz dist/Velune-Desktop-windows-x64.zip
