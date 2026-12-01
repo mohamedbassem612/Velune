@@ -16,8 +16,6 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
-import android.bluetooth.BluetoothClass
-import android.bluetooth.BluetoothDevice
 import android.content.BroadcastReceiver
 import android.content.ComponentName
 import com.nikhil.yt.utils.isOnlineNow
@@ -25,9 +23,10 @@ import com.nikhil.yt.utils.onlineFlow
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.database.SQLException
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaCodecList
@@ -277,7 +276,9 @@ class MusicService :
     private var wasAutoPausedByDeviceMute = false
     private var hasAudioFocus = false
     private var autoStartOnBluetoothEnabled = false
-    private var bluetoothReceiverRegistered = false
+    private var bluetoothCallbackRegistered = false
+    private var bluetoothOutputIds = emptySet<Int>()
+    private var bluetoothAutoStartJob: Job? = null
 
     private var scopeJob = Job()
     private var scope = CoroutineScope(Dispatchers.Main + scopeJob)
@@ -760,9 +761,9 @@ class MusicService :
             .collectLatest(scope) { enabled ->
                 autoStartOnBluetoothEnabled = enabled
                 if (enabled) {
-                    registerBluetoothReceiver()
+                    registerBluetoothAudioCallback()
                 } else {
-                    unregisterBluetoothReceiver()
+                    unregisterBluetoothAudioCallback()
                 }
             }
 
@@ -1276,32 +1277,52 @@ class MusicService :
         }
     }
 
-    private val bluetoothReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) {
-            if (intent.action != BluetoothDevice.ACTION_ACL_CONNECTED) return
-            if (!autoStartOnBluetoothEnabled) return
-
-            val device = intent.getParcelableExtra<BluetoothDevice>(BluetoothDevice.EXTRA_DEVICE) ?: return
-
-            val isAudioDevice = try {
-                val majorClass = device.bluetoothClass?.majorDeviceClass
-                majorClass == BluetoothClass.Device.Major.AUDIO_VIDEO ||
-                    majorClass == BluetoothClass.Device.Major.WEARABLE
-            } catch (_: SecurityException) {
-                true
+    private fun bluetoothAudioOutputIds(): Set<Int> =
+        audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+            .filter { device ->
+                when (device.type) {
+                    AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+                    AudioDeviceInfo.TYPE_BLE_HEADSET,
+                    AudioDeviceInfo.TYPE_BLE_SPEAKER,
+                    AudioDeviceInfo.TYPE_BLE_BROADCAST -> true
+                    else -> false
+                }
             }
+            .map { it.id }
+            .toSet()
 
-            if (!isAudioDevice) return
+    private val bluetoothAudioCallback = object : AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
+            handleBluetoothOutputsChanged()
+        }
 
-            scope.launch {
+        override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
+            handleBluetoothOutputsChanged()
+        }
+    }
+
+    private fun handleBluetoothOutputsChanged() {
+        if (!autoStartOnBluetoothEnabled || !bluetoothCallbackRegistered) return
+        val outputs = bluetoothAudioOutputIds()
+        val hasNewOutput = (outputs - bluetoothOutputIds).isNotEmpty()
+        bluetoothOutputIds = outputs
+        if (outputs.isEmpty()) {
+            bluetoothAutoStartJob?.cancel()
+            bluetoothAutoStartJob = null
+        } else if (hasNewOutput) {
+            bluetoothAutoStartJob?.cancel()
+            bluetoothAutoStartJob = scope.launch {
+                // Wait for audio routing to settle, then recheck disconnects and settings.
                 delay(1500)
-                handleBluetoothAutoStart()
+                if (autoStartOnBluetoothEnabled && bluetoothAudioOutputIds().isNotEmpty()) {
+                    handleBluetoothAutoStart()
+                }
             }
         }
     }
 
     private fun handleBluetoothAutoStart() {
-        if (isTogetherGuestSession()) return
+        if (isTogetherGuestSession() || suppressAutoPlayback) return
 
         if (player.currentMediaItem != null &&
             player.playbackState != Player.STATE_IDLE &&
@@ -1319,28 +1340,22 @@ class MusicService :
         }
     }
 
-    @Suppress("DEPRECATION")
-    private fun registerBluetoothReceiver() {
-        if (bluetoothReceiverRegistered) return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-            checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
-        ) return
-
-        val filter = IntentFilter(BluetoothDevice.ACTION_ACL_CONNECTED)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            registerReceiver(bluetoothReceiver, filter, RECEIVER_EXPORTED)
-        } else {
-            registerReceiver(bluetoothReceiver, filter)
-        }
-        bluetoothReceiverRegistered = true
+    private fun registerBluetoothAudioCallback() {
+        if (bluetoothCallbackRegistered) return
+        // Seed before registration: the initial callback includes already connected devices.
+        // Enabling the preference or starting the service should not itself start playback.
+        bluetoothOutputIds = bluetoothAudioOutputIds()
+        bluetoothCallbackRegistered = true
+        audioManager.registerAudioDeviceCallback(bluetoothAudioCallback, null)
     }
 
-    private fun unregisterBluetoothReceiver() {
-        if (!bluetoothReceiverRegistered) return
-        try {
-            unregisterReceiver(bluetoothReceiver)
-        } catch (_: Exception) {}
-        bluetoothReceiverRegistered = false
+    private fun unregisterBluetoothAudioCallback() {
+        bluetoothAutoStartJob?.cancel()
+        bluetoothAutoStartJob = null
+        if (!bluetoothCallbackRegistered) return
+        audioManager.unregisterAudioDeviceCallback(bluetoothAudioCallback)
+        bluetoothCallbackRegistered = false
+        bluetoothOutputIds = emptySet()
     }
 
     private fun waitOnNetworkError() {
@@ -5195,7 +5210,7 @@ class MusicService :
     override fun onDestroy() {
         if (this::player.isInitialized) handoverController.close()
         super.onDestroy()
-        unregisterBluetoothReceiver()
+        unregisterBluetoothAudioCallback()
         try {
             scope.launch { stopTogetherInternal() }
         } catch (_: Exception) {}
