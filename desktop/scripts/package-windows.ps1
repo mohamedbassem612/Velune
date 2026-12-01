@@ -14,11 +14,14 @@ $installed = Join-Path $workspace 'installed'
 cmake --install $build --config Release --prefix $installed
 Copy-Item "$installed/bin/velune.exe", "$installed/bin/velune-login.exe" $package
 Copy-Item "$installed/native/velune-audio.exe" "$package/native/"
-Copy-Item "$env:RUNNER_TEMP/qtkeychain/install/bin/qt6keychain.dll" $package
+$qt = $env:QT_ROOT_DIR
+$keychainDll = "$env:RUNNER_TEMP/qtkeychain/install/bin/qt6keychain.dll"
+Copy-Item $keychainDll $package
+# windeployqt resolves Qt6-prefixed DLL imports against the SDK bin directory.
+Copy-Item $keychainDll "$qt/bin/"
 $openssl = "$env:VCPKG_INSTALLATION_ROOT/installed/x64-windows"
 Copy-Item "$openssl/bin/libcrypto-3-x64.dll", "$openssl/bin/libssl-3-x64.dll" $package
 
-$qt = $env:QT_ROOT_DIR
 & "$qt/bin/windeployqt.exe" --release --no-compiler-runtime --include-plugins qsvg,qsvgicon --qmldir "$desktop/qml" "$package/velune.exe" "$package/velune-login.exe"
 
 $assets = @(
