@@ -310,7 +310,8 @@ QJsonArray LibraryCatalog::entities() const {
         entry["localTracks"] = playlist["songs"].toArray();
         entry["editable"] = playlist["browseId"].toString().isEmpty();
         entry["browseId"] = playlist["browseId"];
-        entry["thumbnail"] = playlist["thumbnail"];
+        if (!playlist["thumbnail"].toString().isEmpty())
+            entry["thumbnail"] = playlist["thumbnail"];
         entry["songCount"] = playlist["songs"].toArray().size();
         entry["bookmarked"] = true;
         entry["added"] = playlist["createdAt"].toDouble(playlist["version"].toObject()["counter"].toDouble());

@@ -29,11 +29,13 @@ ApplicationWindow {
     property var song: st.song || ({})
     property string page: "Home"
     property string section: "songs"
+    property bool libraryOverview: true
     property string scope: "all"
     property bool grid: (st.preferences || {}).view === "grid"
     property string settingsCategory: "All"
     property var selectedItem: ({})
     property int selectedQueue: -1
+    property bool queueOpen: false
     property string toast: ""
     property int sideWidth: width < 1250 ? 245 : 285
     property var searchInput: null
@@ -68,6 +70,7 @@ ApplicationWindow {
     }
     function navigate(name) {
         page = name;
+        if (name === "Library") libraryOverview = true;
         if (name === "Explore")
             backend.action("explore");
         if (name === "Available devices")
@@ -172,43 +175,53 @@ ApplicationWindow {
             Repeater {
                 model: [{
                         "name": "Home",
-                        "icon": "⌂"
+                        "icon": "home"
                     }, {
                         "name": "Search",
-                        "icon": "⌕"
+                        "icon": "search"
                     }, {
                         "name": "Explore",
-                        "icon": "◉"
+                        "icon": "explore"
                     }, {
                         "name": "Library",
-                        "icon": "▥"
+                        "icon": "library"
                     }, {
                         "name": "Downloads",
-                        "icon": "↓"
+                        "icon": "download"
                     }, {
                         "name": "Available devices",
-                        "icon": "▣"
+                        "icon": "devices"
                     }, {
                         "name": "Settings",
-                        "icon": "⚙"
+                        "icon": "settings"
                     }]
                 delegate: ActionButton {
                     id: navButton
                     required property var modelData
                     Layout.fillWidth: true
                     implicitHeight: 49
-                    text: modelData.icon + "    " + modelData.name
+                    text: modelData.name
                     selected: root.page === modelData.name
                     onClicked: {
                         if (modelData.name === "Settings") root.settingsCategory = "All";
                         root.navigate(modelData.name);
                     }
-                    contentItem: Text {
-                        text: navButton.text
-                        color: navButton.selected || navButton.hovered ? "white" : "#898989"
-                        font.pixelSize: 15
-                        verticalAlignment: Text.AlignVCenter
-                        leftPadding: 10
+                    contentItem: RowLayout {
+                        spacing: 14
+                        GraphicIcon {
+                            Layout.leftMargin: 10
+                            Layout.preferredWidth: 18
+                            Layout.preferredHeight: 18
+                            name: navButton.modelData.icon
+                            opacity: navButton.selected || navButton.hovered ? 1 : 0.6
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            text: navButton.text
+                            color: navButton.selected || navButton.hovered ? "white" : "#898989"
+                            font.pixelSize: 15
+                            verticalAlignment: Text.AlignVCenter
+                        }
                     }
                 }
             }
@@ -311,8 +324,8 @@ ApplicationWindow {
             anchors.right: parent.right
             anchors.bottom: parent.bottom
             anchors.leftMargin: root.width < 1250 ? 28 : 42
-            anchors.rightMargin: root.width < 1250 ? 28 : 42
-            sourceComponent: root.page === "Home" ? homePage : root.page === "Search" ? searchPage : root.page === "Library" ? libraryPage : root.page === "Available devices" ? devicesPage : root.page === "Settings" ? settingsPage : root.page === "Downloads" ? downloadsPage : explorePage
+            anchors.rightMargin: root.queueOpen ? queuePanel.width + 20 : (root.width < 1250 ? 28 : 42)
+            sourceComponent: root.page === "Home" ? homePage : root.page === "Search" ? searchPage : root.page === "Library" ? (root.libraryOverview ? libraryOverviewPage : libraryPage) : root.page === "Available devices" ? devicesPage : root.page === "Settings" ? settingsPage : root.page === "Downloads" ? downloadsPage : explorePage
         }
     }
     Component {
@@ -372,6 +385,7 @@ ApplicationWindow {
                                         root.scope = "liked";
                                         root.libraryFilter();
                                         root.navigate("Library");
+                                        root.libraryOverview = false;
                                     } else if (entry.id)
                                         root.openItem(entry);
                                     else {
@@ -686,11 +700,38 @@ ApplicationWindow {
         }
     }
     Component {
+        id: libraryOverviewPage
+        LibraryPage {
+            playlists: (root.st.playlists || []).filter(function(item) { return item.kind === "playlist"; })
+            refreshing: !!root.st.refreshing
+            onOpenPlaylist: function(item) { root.openItem(item); }
+            onPlaylistMenu: function(item) { root.menuItem(item); }
+            onBrowse: function(liked) {
+                root.section = "songs";
+                root.scope = liked ? "liked" : "all";
+                root.libraryFilter();
+                root.libraryOverview = false;
+            }
+            onCreatePlaylist: {
+                root.selectedItem = {};
+                playlistTitle.text = "";
+                playlistEditor.open();
+            }
+            onImportAudio: importDialog.open()
+            onRefresh: backend.action("refresh")
+        }
+    }
+    Component {
         id: libraryPage
         ColumnLayout {
             spacing: 14
             RowLayout {
                 Layout.topMargin: 15
+                IconButton {
+                    iconName: "back"
+                    hint: "Back to playlists"
+                    onClicked: root.libraryOverview = true
+                }
                 Text {
                     text: "Your library"
                     color: "white"
@@ -1022,16 +1063,20 @@ ApplicationWindow {
                                 font.pixelSize: 16
                             }
                             Text {
-                                text: modelData.renderer ? "Selected for playback" :
-                                      modelData.connected ? "In this session" : modelData.host
+                                text: modelData.renderer ? (root.pb.playing ? "Playing here" : "Playback paused here") :
+                                      modelData.connected ? "In this session" :
+                                      modelData.playingHere ? "Playing here" :
+                                      modelData.playbackHere ? "Playback paused here" :
+                                      modelData.hasPlayback ? "In a playback session" : modelData.host
                                 color: "#777777"
                                 font.pixelSize: 12
                             }
                         }
                         ActionButton {
-                            text: modelData.renderer ? "Selected" : modelData.connected ? "Listen here" : "Join session"
+                            text: modelData.renderer ? "Selected" :
+                                  modelData.playbackHere ? "Play on this computer" : "Transfer playback"
                             selected: modelData.renderer || false
-                            onClicked: backend.action(modelData.connected ? "output" : "connect", {
+                            onClicked: backend.action(modelData.connected ? "output" : modelData.playbackHere ? "takePlayback" : "connect", {
                                     "id": modelData.id
                                 })
                         }
@@ -1361,7 +1406,8 @@ ApplicationWindow {
                 ActionButton {
                     text: "☷"
                     hint: "Queue"
-                    onClicked: queueDialog.open()
+                    selected: root.queueOpen
+                    onClicked: root.queueOpen = !root.queueOpen
                 }
                 ActionButton {
                     text: "▣"
@@ -1371,12 +1417,14 @@ ApplicationWindow {
                 ActionButton {
                     text: volume.value === 0 ? "◌" : "◖"
                     hint: "Mute"
+                    enabled: !root.st.hasTarget || (root.pb.deviceVolume || {}).remoteControllable !== false
                     onClicked: backend.action("volume", {
                             "value": volume.value === 0 ? 75 : 0
                         })
                 }
                 Slider {
                     id: volume
+                    enabled: !root.st.hasTarget || (root.pb.deviceVolume || {}).remoteControllable !== false
                     Layout.fillWidth: true
                     from: 0
                     to: 100
@@ -1610,43 +1658,193 @@ ApplicationWindow {
             }
         }
     }
-    Dialog {
-        id: queueDialog
-        anchors.centerIn: parent
-        width: Math.min(850, root.width - 100)
-        height: Math.min(650, root.height - 100)
-        title: "Queue"
-        modal: true
-        standardButtons: Dialog.Close
+    component QueueTrack: Rectangle {
+        id: queueTrack
+        property var entry: ({})
+        property bool current: false
+        signal activated()
+        signal menuRequested()
+        implicitHeight: 64
+        radius: 5
+        color: queueHover.hovered ? "#202020" : "transparent"
+        HoverHandler { id: queueHover }
+        TapHandler { onTapped: queueTrack.activated() }
+        TapHandler {
+            acceptedButtons: Qt.RightButton
+            onTapped: queueTrack.menuRequested()
+        }
+        RowLayout {
+            anchors.fill: parent
+            anchors.leftMargin: 4
+            anchors.rightMargin: 4
+            spacing: 12
+            Artwork {
+                source: queueTrack.entry.artwork || backend.artwork(queueTrack.entry)
+                Layout.preferredWidth: 48
+                Layout.preferredHeight: 48
+                radius: 4
+            }
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 5
+                Text {
+                    Layout.fillWidth: true
+                    text: queueTrack.entry.title || "Untitled"
+                    color: queueTrack.current ? "#1ed760" : "#eeeeee"
+                    font.pixelSize: 14
+                    elide: Text.ElideRight
+                }
+                Text {
+                    Layout.fillWidth: true
+                    text: queueTrack.entry.artist || (queueTrack.entry.artists || []).map(function(a) {
+                        return typeof a === "string" ? a : a.name || "";
+                    }).join(", ")
+                    color: "#aaaaaa"
+                    font.pixelSize: 13
+                    elide: Text.ElideRight
+                }
+            }
+            ActionButton {
+                text: "···"
+                hint: "More"
+                implicitWidth: 28
+                opacity: queueHover.hovered || hovered || activeFocus ? 1 : 0
+                onClicked: queueTrack.menuRequested()
+            }
+        }
+    }
+    Rectangle {
+        id: queuePanel
+        visible: root.queueOpen
+        anchors.right: parent.right
+        anchors.rightMargin: 8
+        anchors.top: parent.top
+        anchors.topMargin: 68
+        anchors.bottom: player.top
+        anchors.bottomMargin: 8
+        width: Math.min(400, root.width * 0.32)
+        radius: 8
+        color: "#111111"
+        property bool showRecent: false
+        readonly property int nextIndex: Math.max(0, (root.pb.index ?? -1) + 1)
+        readonly property var upcoming: (root.pb.queue || []).slice(nextIndex)
+        Shortcut {
+            sequence: "Escape"
+            enabled: root.queueOpen && !trackMenu.visible
+            onActivated: root.queueOpen = false
+        }
         ColumnLayout {
             anchors.fill: parent
-            ActionButton {
-                text: "Clear queue"
-                onClicked: backend.action("command", {
-                        "name": "clear"
-                    })
+            anchors.margins: 12
+            spacing: 16
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 12
+                Repeater {
+                    model: ["Queue", "Recently played"]
+                    delegate: ActionButton {
+                        id: queueTab
+                        required property int index
+                        required property string modelData
+                        text: modelData
+                        selected: queuePanel.showRecent === (index === 1)
+                        font.bold: true
+                        padding: 4
+                        onClicked: queuePanel.showRecent = index === 1
+                        background: Item {
+                            Rectangle {
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.bottom: parent.bottom
+                                height: 2
+                                color: "#1ed760"
+                                visible: queueTab.selected
+                            }
+                        }
+                    }
+                }
+                Item { Layout.fillWidth: true }
+                ActionButton {
+                    text: "×"
+                    hint: "Close queue"
+                    font.pixelSize: 24
+                    implicitWidth: 30
+                    onClicked: root.queueOpen = false
+                }
             }
             ListView {
+                id: queueList
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 clip: true
-                model: root.pb.queue || []
-                delegate: TrackRow {
+                model: queuePanel.showRecent ? (root.st.recentlyPlayed || []) : queuePanel.upcoming
+                onModelChanged: positionViewAtBeginning()
+                header: Column {
+                    width: queueList.width
+                    spacing: 8
+                    Text {
+                        visible: !queuePanel.showRecent
+                        text: "Now playing"
+                        color: "#eeeeee"
+                        font.pixelSize: 15
+                        font.bold: true
+                        topPadding: 12
+                    }
+                    QueueTrack {
+                        visible: !queuePanel.showRecent && !!root.song.id
+                        width: parent.width
+                        entry: root.song
+                        current: true
+                        onActivated: backend.action(root.pb.playing ? "pause" : "resume")
+                        onMenuRequested: root.menuItem(root.song, root.pb.index)
+                    }
+                    Text {
+                        visible: !queuePanel.showRecent && !root.song.id
+                        text: "No song playing"
+                        color: "#aaaaaa"
+                        bottomPadding: 12
+                    }
+                    RowLayout {
+                        width: parent.width
+                        height: 56
+                        Text {
+                            Layout.fillWidth: true
+                            text: queuePanel.showRecent ? "Recently played" : "Next up"
+                            color: "#eeeeee"
+                            font.pixelSize: 15
+                            font.bold: true
+                        }
+                        ActionButton {
+                            visible: !queuePanel.showRecent && (root.pb.queue || []).length > 0
+                            text: "Clear"
+                            hint: "Clear queue"
+                            onClicked: backend.action("command", {"name": "clear"})
+                        }
+                    }
+                }
+                delegate: QueueTrack {
                     required property var modelData
                     required property int index
-                    width: ListView.view.width
+                    width: queueList.width
                     entry: modelData
-                    number: index
-                    current: index === root.pb.index
-                    onActivated: backend.action("command", {
-                            "name": "seek",
-                            "index": index,
-                            "position": 0
-                        })
-                    onMenuRequested: root.menuItem(modelData, index)
+                    onActivated: {
+                        if (queuePanel.showRecent) root.playItems([modelData], 0);
+                        else backend.action("command", {
+                            "name": "seek", "index": queuePanel.nextIndex + index, "position": 0
+                        });
+                    }
+                    onMenuRequested: root.menuItem(modelData, queuePanel.showRecent ? -1 : queuePanel.nextIndex + index)
                 }
-                ScrollBar.vertical: ScrollBar {
+                footer: Text {
+                    width: queueList.width
+                    visible: queueList.count === 0
+                    text: queuePanel.showRecent ? "No recently played songs" : "No more songs in the queue"
+                    color: "#888888"
+                    font.pixelSize: 13
+                    wrapMode: Text.WordWrap
+                    padding: 4
                 }
+                ScrollBar.vertical: ScrollBar {}
             }
         }
     }
@@ -1660,18 +1858,70 @@ ApplicationWindow {
         title: "Lyrics"
         modal: true
         standardButtons: Dialog.Close
-        ScrollView {
-            id: lyricsScroll
-            anchors.fill: parent
-            contentWidth: availableWidth
-            Text {
-                width: lyricsScroll.availableWidth
-                text: root.st.lyrics || "No lyrics are available for this song yet."
-                font.pixelSize: (root.st.preferences || {}).lyricsFontSize || 18
-                lineHeight: (root.st.preferences || {}).lyricsLineHeight || 1.4
-                wrapMode: Text.WordWrap
-                textFormat: Text.PlainText
-                color: "#dddddd"
+        readonly property var lines: {
+            const rows = []
+            const raw = root.st.lyrics || ""
+            const offset = raw.match(/\[offset:\s*([+-]?\d+)\s*\]/i)
+            for (const line of raw.split("\n")) {
+                const timestamps = /^\s*((?:\[\d+:[0-5]\d(?:[.:]\d{1,3})?\])+)(.*)$/.exec(line)
+                if (!timestamps) continue
+                const pattern = /\[(\d+):([0-5]\d)(?:[.:](\d{1,3}))?\]/g
+                let tag
+                while ((tag = pattern.exec(timestamps[1])) !== null) {
+                    const ms = (Number(tag[1]) * 60 + Number(tag[2])) * 1000
+                             + Number(((tag[3] || "") + "000").slice(0, 3))
+                    rows.push({time: ms - (offset ? Number(offset[1]) : 0), text: timestamps[2].trim()})
+                }
+            }
+            return rows.sort((a, b) => a.time - b.time)
+        }
+        contentItem: Item {
+            ListView {
+                id: timedLyrics
+                anchors.fill: parent
+                clip: true
+                visible: lyrics.lines.length > 0
+                model: lyrics.lines
+                currentIndex: {
+                    if (!lyrics.visible) return -1
+                    const rows = lyrics.lines
+                    const position = root.playbackPosition
+                    let lo = 0, hi = rows.length
+                    while (lo < hi) {
+                        const mid = Math.floor((lo + hi) / 2)
+                        if (rows[mid].time <= position) lo = mid + 1
+                        else hi = mid
+                    }
+                    return lo - 1
+                }
+                onCurrentIndexChanged: if (currentIndex >= 0) positionViewAtIndex(currentIndex, ListView.Center)
+                delegate: Text {
+                    required property var modelData
+                    width: timedLyrics.width
+                    padding: 8
+                    text: modelData.text
+                    textFormat: Text.PlainText
+                    wrapMode: Text.WordWrap
+                    font.pixelSize: (root.st.preferences || {}).lyricsFontSize || 18
+                    lineHeight: (root.st.preferences || {}).lyricsLineHeight || 1.4
+                    font.bold: ListView.isCurrentItem
+                    color: ListView.isCurrentItem ? "white" : "#999999"
+                }
+            }
+            ScrollView {
+                id: lyricsScroll
+                visible: !timedLyrics.visible
+                anchors.fill: parent
+                contentWidth: availableWidth
+                Text {
+                    width: lyricsScroll.availableWidth
+                    text: root.st.lyrics || "No lyrics are available for this song yet."
+                    font.pixelSize: (root.st.preferences || {}).lyricsFontSize || 18
+                    lineHeight: (root.st.preferences || {}).lyricsLineHeight || 1.4
+                    wrapMode: Text.WordWrap
+                    textFormat: Text.PlainText
+                    color: "#dddddd"
+                }
             }
         }
     }

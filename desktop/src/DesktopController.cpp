@@ -5,6 +5,7 @@
 #include <QFontDatabase>
 #include <QUrl>
 #include <QUrlQuery>
+#include <QRegularExpression>
 #include <QJsonDocument>
 #include <limits>
 #include <QUuid>
@@ -19,7 +20,8 @@ void DesktopController::loadLyrics() {
     }
     const auto cached = music->connectedLyrics(track.id);
     view["lyrics"] = cached;
-    if (!cached.isEmpty() || track.id.isEmpty() || track.title.isEmpty() || track.artist.isEmpty()) {
+    static const QRegularExpression timestamp(QStringLiteral(R"((?:^|\n)\s*\[\d+:[0-5]\d(?:[.:]\d{1,3})?\])"));
+    if (cached.contains(timestamp) || track.id.isEmpty() || track.title.isEmpty() || track.artist.isEmpty()) {
         emit changed();
         return;
     }
@@ -32,7 +34,7 @@ void DesktopController::loadLyrics() {
     request.setRawHeader("User-Agent", "Velune Desktop/0.3.0");
     request.setTransferTimeout(15000);
     lyricsReply = lyricsNetwork.get(request);
-    connect(lyricsReply, &QNetworkReply::finished, this, [this, track] {
+    connect(lyricsReply, &QNetworkReply::finished, this, [this, track, cached] {
         auto *reply = lyricsReply;
         lyricsReply = nullptr;
         reply->deleteLater();
@@ -43,11 +45,11 @@ void DesktopController::loadLyrics() {
             const auto matches = QJsonDocument::fromJson(reply->readAll()).array();
             for (const auto &value : matches) {
                 const auto item = value.toObject();
-                auto text = item["plainLyrics"].toString();
+                auto text = item["syncedLyrics"].toString();
                 if (text.isEmpty())
-                    text = item["syncedLyrics"].toString();
+                    text = item["plainLyrics"].toString();
                 const int distance = qAbs(item["duration"].toInt() - track.duration);
-                if (!text.isEmpty() && distance < best) {
+                if (!text.isEmpty() && (distance < best || (distance == best && !lyrics.contains(timestamp) && text.contains(timestamp)))) {
                     best = distance;
                     lyrics = text;
                 }
@@ -56,11 +58,12 @@ void DesktopController::loadLyrics() {
         if (!lyrics.isEmpty())
             music->cacheLyrics(track.id, lyrics);
         if (music->playback()["song"].toObject()["id"].toString() == track.id) {
-            view["lyrics"] = failed ? QStringLiteral("Could not load lyrics. Open Lyrics to retry.") : lyrics;
+            view["lyrics"] = lyrics.isEmpty() && !cached.isEmpty() ? cached : failed ? QStringLiteral("Could not load lyrics. Open Lyrics to retry.") : lyrics;
             emit changed();
         }
     });
-    view["lyrics"] = "Loading lyrics…";
+    if (cached.isEmpty())
+        view["lyrics"] = "Loading lyrics…";
     emit changed();
 }
 DesktopController::DesktopController(Library *l, MusicService *m, ConnectClient *c, Discovery *d, QObject *p)

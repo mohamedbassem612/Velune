@@ -186,14 +186,18 @@ int main() {
                 emit(R"({"event":"ended"})");
             else if (end->reason == MPV_END_FILE_REASON_ERROR)
                 emit(R"({"event":"error","message":"Could not decode this audio source."})");
-        } else if (event->event_id == MPV_EVENT_COMMAND_REPLY) {
+        } else if (event->event_id == MPV_EVENT_COMMAND_REPLY ||
+                   event->event_id == MPV_EVENT_SET_PROPERTY_REPLY) {
             if (event->error < 0)
                 emit(R"({"event":"error","message":"A native playback command failed."})");
-            if (releaseCommand && event->reply_userdata == releaseCommand && event->error >= 0) {
+            // release sets the pause property; libmpv acknowledges it with a property reply.
+            if (event->event_id == MPV_EVENT_SET_PROPERTY_REPLY && releaseCommand &&
+                event->reply_userdata == releaseCommand && event->error >= 0) {
                 releaseCommand = 0;
                 emit(R"({"event":"pause-confirmed"})");
             }
-            if (pendingSeek && event->reply_userdata == pendingSeek) {
+            if (event->event_id == MPV_EVENT_COMMAND_REPLY && pendingSeek &&
+                event->reply_userdata == pendingSeek) {
                 pendingSeek = 0;
                 if (wantsPlay && loaded) {
                     int pause = 0;

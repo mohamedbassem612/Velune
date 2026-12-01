@@ -87,6 +87,35 @@ class FadeEngine : public IPlaybackEngine {
 class CrossfadeTests : public QObject {
     Q_OBJECT
   private slots:
+    void nativeReleaseAcknowledgement() {
+        if (!QFileInfo::exists(QCoreApplication::applicationDirPath() + "/native/lib/libmpv.so.2"))
+            QSKIP("Stage the audited libmpv runtime to run the release acknowledgement test.");
+        const auto old = qgetenv("VELUNE_AUDIO_OUTPUT");
+        qputenv("VELUNE_AUDIO_OUTPUT", "null");
+        auto restore = qScopeGuard([&] {
+            if (old.isNull()) qunsetenv("VELUNE_AUDIO_OUTPUT");
+            else qputenv("VELUNE_AUDIO_OUTPUT", old);
+        });
+        QTemporaryDir data;
+        QProcess generate;
+        generate.start(AudioResolver::toolPath("ffmpeg"),
+                       {"-v", "error", "-f", "lavfi", "-i", "sine=duration=10", data.filePath("source.wav")});
+        QVERIFY(generate.waitForFinished(15000));
+        QCOMPARE(generate.exitCode(), 0);
+        CrossfadePlaybackEngine engine([] { return std::make_unique<ProcessPlaybackEngine>(); });
+        QSignalSpy ready(&engine, &IPlaybackEngine::mediaReady);
+        QSignalSpy released(&engine, &IPlaybackEngine::pauseConfirmed);
+        QSignalSpy errors(&engine, &IPlaybackEngine::errorOccurred);
+        engine.load(QUrl::fromLocalFile(data.filePath("source.wav")), 42);
+        QTRY_COMPARE_WITH_TIMEOUT(ready.size(), 1, 15000);
+        engine.play();
+        QTRY_VERIFY_WITH_TIMEOUT(engine.state() == PlaybackState::Playing, 5000);
+        engine.release();
+        QTRY_COMPARE_WITH_TIMEOUT(released.size(), 1, 3000);
+        QCOMPARE(released[0][0].toULongLong(), 42ull);
+        QCOMPARE(engine.state(), PlaybackState::Paused);
+        QCOMPARE(errors.size(), 0);
+    }
     void nativeDecoderTransition() {
         if(!QFileInfo::exists(QCoreApplication::applicationDirPath()+"/native/lib/libmpv.so.2"))
             QSKIP("Stage the audited libmpv runtime under the build's native/lib to run the decoder test.");
