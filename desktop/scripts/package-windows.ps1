@@ -10,8 +10,10 @@ $notices = Join-Path $package 'notices'
 New-Item -ItemType Directory $native, $tools, $notices | Out-Null
 
 $build = Join-Path $desktop 'build-windows'
-Copy-Item "$build/Release/velune.exe", "$build/Release/velune-login.exe" $package
-Copy-Item "$build/native/Release/velune-audio.exe" "$package/native/"
+$installed = Join-Path $workspace 'installed'
+cmake --install $build --config Release --prefix $installed
+Copy-Item "$installed/bin/velune.exe", "$installed/bin/velune-login.exe" $package
+Copy-Item "$installed/native/velune-audio.exe" "$package/native/"
 Copy-Item "$env:RUNNER_TEMP/qtkeychain/install/bin/qt6keychain.dll" $package
 $openssl = "$env:VCPKG_INSTALLATION_ROOT/installed/x64-windows"
 Copy-Item "$openssl/bin/libcrypto-3-x64.dll", "$openssl/bin/libssl-3-x64.dll" $package
