@@ -98,7 +98,11 @@ $env:VELUNE_AUDIO_OUTPUT = 'null'
 Remove-Item Env:QT_PLUGIN_PATH, Env:QML2_IMPORT_PATH, Env:QML_IMPORT_PATH -ErrorAction SilentlyContinue
 $version = & "$package/velune.exe" --version
 if ($version -notmatch '^Velune \d+\.\d+\.\d+$') { throw "Unexpected Velune version: $version" }
-$events = 'quit' | & "$package/native/velune-audio.exe"
-if ($events -notcontains '{"event":"initialized"}') { throw 'The packaged libmpv did not initialize' }
+$PSNativeCommandUseErrorActionPreference = $false
+$events = 'quit' | & "$package/native/velune-audio.exe" 2>&1
+$audioExitCode = $LASTEXITCODE
+$PSNativeCommandUseErrorActionPreference = $true
+if ($audioExitCode -ne 0) { throw "The packaged audio helper exited with code ${audioExitCode}: $($events -join '; ')" }
+if ($events -notcontains '{"event":"initialized"}') { throw "The packaged libmpv did not initialize: $($events -join '; ')" }
 
 Compress-Archive -LiteralPath $package -DestinationPath "$env:RUNNER_TEMP/Velune-Desktop-windows-x64.zip"
