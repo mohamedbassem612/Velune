@@ -37,6 +37,9 @@ target_link_libraries(velune-login PRIVATE Qt6::Quick Qt6::QuickControls2 Qt6::W
 qt_add_qml_module(velune-login URI VeluneLogin VERSION 1.0 RESOURCE_PREFIX / QML_FILES qml/Login.qml)
 qt_add_resources(velune assets PREFIX / FILES assets/velune.svg
  assets/icons/heart.svg assets/icons/playlist.svg assets/icons/plus.svg assets/icons/import.svg assets/icons/refresh.svg assets/icons/back.svg assets/icons/library.svg assets/icons/home.svg assets/icons/search.svg assets/icons/explore.svg assets/icons/download.svg assets/icons/devices.svg assets/icons/settings.svg assets/icons/more.svg)
+# velune and velune-login are GUI apps: build them with the Windows GUI subsystem
+# so launching them does not open a console window.
+set_target_properties(velune velune-login PROPERTIES WIN32_EXECUTABLE ON)
 install(TARGETS velune velune-login RUNTIME DESTINATION bin)
 option(VELUNE_DOWNLOAD_TESTS "Build downloads and Android MP3 compatibility tests" OFF)
 if(VELUNE_DOWNLOAD_TESTS)
