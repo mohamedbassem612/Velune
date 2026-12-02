@@ -171,12 +171,29 @@ fun BottomSheetPlayer(
                         clipRect(top = viewportTop * progress,
                             bottom = size.height + (viewportBottom - size.height) * progress) { this@drawWithContent.drawContent() }
                     }) {
-                    MusicArtwork(metadata?.thumbnailUrl, songId = metadata?.id, modifier =
-                        Modifier.absoluteOffset(with(density) { cover.left.toDp() }, with(density) { cover.top.toDp() })
+                    Box(
+                        modifier = Modifier
+                            .absoluteOffset(with(density) { cover.left.toDp() }, with(density) { cover.top.toDp() })
                             .size(with(density) { cover.width.toDp() }, with(density) { cover.height.toDp() })
                             .miniPlayerSwipe(swipeState, canSwipe, connection::seekToPrevious, connection::seekToNext,
                                 canPrevious, canNext, swipeSensitivity, active = state.isCollapsed)
-                            .then(if (progress == 0f) Modifier.clickable(onClick = state::expandSoft) else Modifier))
+                            .then(if (progress == 0f) Modifier.clickable(onClick = state::expandSoft) else Modifier)
+                    ) {
+                        if (progress >= 0.95f && isPlaying) {
+                            PlayerVisualizer(
+                                isPlaying = true,
+                                audioSessionId = 0,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            MusicArtwork(
+                                metadata?.thumbnailUrl,
+                                songId = metadata?.id,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                    }
                     MusicTrackInfo(metadata?.title.orEmpty(), metadata?.artists?.joinToString { it.name }.orEmpty(),
                         expandedFraction = progress,
                         modifier = Modifier.absoluteOffset(with(density) { title.left.toDp() }, with(density) { title.top.toDp() })
