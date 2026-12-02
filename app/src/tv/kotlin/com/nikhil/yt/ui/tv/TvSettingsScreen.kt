@@ -62,7 +62,6 @@ internal fun TvSettingsScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    // Update checking state.
     var checkingUpdates by remember { mutableStateOf(false) }
     var updateStatus by remember { mutableStateOf<String?>(null) }
     var availableUpdate by remember { mutableStateOf<ReleaseInfo?>(null) }
@@ -411,7 +410,7 @@ private fun TvUpdateDialog(
                     horizontalArrangement = Arrangement.End,
                 ) {
                     TvButton(
-                        "Later",
+                        label = "Later",
                         onClick = onDismiss,
                         enabled = !downloading,
                     )
@@ -419,7 +418,7 @@ private fun TvUpdateDialog(
                     Spacer(Modifier.width(12.dp))
 
                     TvButton(
-                        when {
+                        label = when {
                             downloading -> "Downloading..."
                             readyFile != null -> "Install"
                             error != null -> "Retry"
@@ -427,85 +426,86 @@ private fun TvUpdateDialog(
                         },
                         modifier = Modifier.focusRequester(updateFocus),
                         enabled = !downloading,
-                    ) {
-                        val apkUrl = release.apkUrl
+                        onClick = {
+                            val apkUrl = release.apkUrl
 
-                        if (readyFile != null) {
-                            if (!ApkInstaller.canInstall(context)) {
-                                Toast.makeText(
-                                    context,
-                                    R.string.update_dialog_install_permission,
-                                    Toast.LENGTH_LONG,
-                                ).show()
+                            if (readyFile != null) {
+                                if (!ApkInstaller.canInstall(context)) {
+                                    Toast.makeText(
+                                        context,
+                                        R.string.update_dialog_install_permission,
+                                        Toast.LENGTH_LONG,
+                                    ).show()
 
-                                ApkInstaller.openInstallPermissionSettings(context)
+                                    ApkInstaller.openInstallPermissionSettings(context)
+                                    return@TvButton
+                                }
+
+                                try {
+                                    ApkInstaller.install(context, readyFile!!)
+                                    onDismiss()
+                                } catch (e: Exception) {
+                                    if (e is InvalidUpdatePackageException) {
+                                        readyFile = null
+                                    }
+
+                                    error = context.getString(
+                                        if (e is InvalidUpdatePackageException)
+                                            R.string.update_dialog_wrong_package
+                                        else R.string.update_dialog_failed
+                                    )
+                                }
+
                                 return@TvButton
                             }
 
-                            try {
-                                ApkInstaller.install(context, readyFile!!)
-                                onDismiss()
-                            } catch (e: Exception) {
-                                if (e is InvalidUpdatePackageException) {
-                                    readyFile = null
-                                }
-
-                                error = context.getString(
-                                    if (e is InvalidUpdatePackageException)
-                                        R.string.update_dialog_wrong_package
-                                    else R.string.update_dialog_failed
-                                )
+                            if (apkUrl.isNullOrBlank()) {
+                                error = "No compatible APK found."
+                                return@TvButton
                             }
 
-                            return@TvButton
-                        }
+                            error = null
+                            progress = -1
+                            downloading = true
 
-                        if (apkUrl.isNullOrBlank()) {
-                            error = "No compatible APK found."
-                            return@TvButton
-                        }
-
-                        error = null
-                        progress = -1
-                        downloading = true
-
-                        scope.launch {
-                            try {
-                                val delta = DeltaUpdater.tryUpdate(
-                                    context = context,
-                                    manifestUrl = release.deltaManifestUrl,
-                                    expectedDevice = BuildConfig.FLAVOR_device,
-                                    onProgress = {
-                                        progress = it
-                                    },
-                                )
-
-                                val file: File =
-                                    if (delta != null) {
-                                        delta.apk
-                                    } else {
-                                        ApkInstaller.download(
-                                            context,
-                                            apkUrl,
-                                        ) {
+                            scope.launch {
+                                try {
+                                    val delta = DeltaUpdater.tryUpdate(
+                                        context = context,
+                                        manifestUrl = release.deltaManifestUrl,
+                                        expectedDevice = BuildConfig.FLAVOR_device,
+                                        onProgress = {
                                             progress = it
-                                        }
-                                    }
+                                        },
+                                    )
 
-                                readyFile = file
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                error = context.getString(
-                                    if (e is InvalidUpdatePackageException)
-                                        R.string.update_dialog_wrong_package
-                                    else R.string.update_dialog_failed
-                                )
-                            } finally {
-                                downloading = false
+                                    val file: File =
+                                        if (delta != null) {
+                                            delta.apk
+                                        } else {
+                                            ApkInstaller.download(
+                                                context,
+                                                apkUrl,
+                                            ) {
+                                                progress = it
+                                            }
+                                        }
+
+                                    readyFile = file
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    error = context.getString(
+                                        if (e is InvalidUpdatePackageException)
+                                            R.string.update_dialog_wrong_package
+                                        else R.string.update_dialog_failed
+                                    )
+                                } finally {
+                                    downloading = false
+                                }
                             }
-                        }
-                    }
+                        },
+                    )
                 }
             }
         }
@@ -554,3 +554,4 @@ private fun TvSettingsTile(
         }
     }
 }
+
