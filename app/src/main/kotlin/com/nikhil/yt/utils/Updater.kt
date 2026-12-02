@@ -4,8 +4,6 @@
  * Licensed Under GPL-3.0
  */
 
-
-
 package com.nikhil.yt.utils
 
 import androidx.datastore.preferences.core.edit
@@ -120,9 +118,11 @@ object Updater {
     suspend fun getLatestReleaseNotes(): Result<String?> =
         getLatestReleaseInfo().map { it.body }
 
-    suspend fun getLatestReleaseInfo(): Result<ReleaseInfo> =
+    suspend fun getLatestReleaseInfo(
+        forceRefresh: Boolean = false,
+    ): Result<ReleaseInfo> =
         runCatching {
-            val releases = getAllReleases().getOrThrow()
+            val releases = getAllReleases(forceRefresh = forceRefresh).getOrThrow()
             val latest = releases.firstOrNull { it.apkUrl != null }
                 ?: throw IllegalStateException("No compatible release found")
             lastCheckTime = System.currentTimeMillis()
@@ -253,3 +253,4 @@ object Updater {
             }
         }
 }
+
