@@ -12,6 +12,7 @@ ScrollView {
     property var downloads: appState.downloads || ({})
     property var playback: appState.playback || ({})
     property var cache: appState.cache || ({})
+    readonly property real uiScale: Window.window && Window.window.uiScale ? Window.window.uiScale : 1
     signal chooseDownloadFolder()
     signal importAudio()
     signal openDownloads()
@@ -345,7 +346,8 @@ ScrollView {
         parent: Overlay.overlay
         anchors.centerIn: parent
         implicitWidth: 470
-        width: Math.min(implicitWidth, parent.width - 60)
+        scale: settings.uiScale
+        width: Math.min(implicitWidth, (parent.width - 60) / Math.max(1, settings.uiScale))
         modal: true
         title: "Clear " + (kind === "temporary" ? "conversion" : kind === "images" ? "artwork & lyrics" : "audio") + " cache?"
         standardButtons: Dialog.Cancel | Dialog.Ok
@@ -362,7 +364,8 @@ ScrollView {
         parent: Overlay.overlay
         anchors.centerIn: parent
         implicitWidth: 470
-        width: Math.min(implicitWidth, parent.width - 60)
+        scale: settings.uiScale
+        width: Math.min(implicitWidth, (parent.width - 60) / Math.max(1, settings.uiScale))
         modal: true
         title: listening ? "Clear listening history?" : "Clear search history?"
         standardButtons: Dialog.Cancel | Dialog.Ok

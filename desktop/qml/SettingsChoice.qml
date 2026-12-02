@@ -19,6 +19,8 @@ RowLayout {
     }
     ComboBox {
         model: row.choices
+        popup.scale: Window.window && Window.window.uiScale ? Window.window.uiScale : 1
+        popup.transformOrigin: Popup.TopLeft
         Layout.preferredWidth: 205
         currentIndex: Math.max(0, row.values.indexOf(row.value))
         Accessible.name: row.text
