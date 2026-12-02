@@ -31,8 +31,18 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.nikhil.yt.BuildConfig
+import com.nikhil.yt.constants.LastSeenWhatsNewVersionKey
 import com.nikhil.yt.constants.WelcomeShownKey
 import com.nikhil.yt.utils.rememberPreference
+
+private val WhatsNewContent = mapOf(
+    "1.4.108" to listOf(
+        "Visualizer: animated bars replace the album art while a song plays in the player",
+        "The old player is disabled: the new player is always used",
+        "Incremental (delta) updates: small patch downloads instead of the full app"
+    )
+)
 
 @Composable
 fun WelcomeGate() {
@@ -41,10 +51,23 @@ fun WelcomeGate() {
         defaultValue = false
     )
 
-    if (!welcomeShown.value) {
+    val lastSeenVersion = rememberPreference(
+        key = LastSeenWhatsNewVersionKey,
+        defaultValue = ""
+    )
+
+    val currentVersion = BuildConfig.VERSION_NAME
+
+    // Show the scene once for each app version.
+    if (lastSeenVersion.value != currentVersion) {
+        val isReturningUser = welcomeShown.value
+
+        val whatsNewItems = WhatsNewContent[currentVersion]
+            ?: listOf("Explore the latest improvements and updates in Velune.")
+
         Dialog(
             onDismissRequest = {
-                welcomeShown.value = true
+                // Keep the scene visible until the user taps Continue.
             },
             properties = DialogProperties(
                 usePlatformDefaultWidth = false
@@ -77,10 +100,11 @@ fun WelcomeGate() {
                         Spacer(modifier = Modifier.height(16.dp))
 
                         Text(
-                            text = "Velune",
+                            text = if (isReturningUser) "Welcome back" else "Velune",
                             fontSize = 42.sp,
                             fontWeight = FontWeight.Bold,
-                            color = Color.White
+                            color = Color.White,
+                            textAlign = TextAlign.Center
                         )
 
                         Spacer(modifier = Modifier.height(12.dp))
@@ -96,23 +120,38 @@ fun WelcomeGate() {
                         Spacer(modifier = Modifier.height(12.dp))
 
                         Text(
-                            text = "Welcome to a better way to enjoy your music.",
+                            text = if (isReturningUser) {
+                                "Here's what's new in this update."
+                            } else {
+                                "Welcome to a better way to enjoy your music."
+                            },
                             fontSize = 15.sp,
                             color = Color(0xFFAAAAAA),
                             textAlign = TextAlign.Center
                         )
 
-                        Spacer(modifier = Modifier.height(36.dp))
+                        Spacer(modifier = Modifier.height(28.dp))
 
-                        WelcomeFeature("♫", "Discover music you'll love")
-                        WelcomeFeature("♡", "Build your personal library")
-                        WelcomeFeature("▶", "Enjoy music your way")
+                        Text(
+                            text = "What's new in $currentVersion",
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                            textAlign = TextAlign.Center
+                        )
 
-                        Spacer(modifier = Modifier.height(40.dp))
+                        Spacer(modifier = Modifier.height(16.dp))
+
+                        whatsNewItems.forEach { item ->
+                            WelcomeFeature("•", item)
+                        }
+
+                        Spacer(modifier = Modifier.height(32.dp))
 
                         Button(
                             onClick = {
                                 welcomeShown.value = true
+                                lastSeenVersion.value = currentVersion
                             },
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -123,7 +162,7 @@ fun WelcomeGate() {
                             )
                         ) {
                             Text(
-                                text = "Get started",
+                                text = "Continue",
                                 fontSize = 16.sp,
                                 fontWeight = FontWeight.Bold
                             )
@@ -147,12 +186,12 @@ private fun WelcomeFeature(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
-            modifier = Modifier.size(40.dp),
+            modifier = Modifier.size(24.dp),
             contentAlignment = Alignment.Center
         ) {
             Text(
                 text = icon,
-                fontSize = 22.sp,
+                fontSize = 18.sp,
                 color = MaterialTheme.colorScheme.primary
             )
         }
