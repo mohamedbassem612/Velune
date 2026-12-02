@@ -36,7 +36,10 @@ target_compile_definitions(velune_core PRIVATE VELUNE_KEYCHAIN)
 target_link_libraries(velune_core PUBLIC Qt6::Gui Qt6::Network OpenSSL::Crypto PRIVATE qt6keychain)
 qt_add_executable(velune src/main.cpp src/DesktopController.cpp src/DesktopUpdater.cpp src/DesktopUpdater.h)
 target_link_libraries(velune PRIVATE velune_core Qt6::Quick Qt6::QuickControls2)
-target_compile_definitions(velune PRIVATE VELUNE_VERSION="${VELUNE_RELEASE_VERSION}")
+target_compile_definitions(velune PRIVATE
+    VELUNE_VERSION="${VELUNE_RELEASE_VERSION}"
+    VELUNE_HAS_RELEASE_VERSION=$<BOOL:${VELUNE_RELEASE_VERSION}>
+)
 qt_add_qml_module(velune URI Velune VERSION 1.0 RESOURCE_PREFIX / QML_FILES
  qml/LibraryPage.qml qml/GraphicIcon.qml qml/IconButton.qml
  qml/Main.qml qml/ActionButton.qml qml/TrackRow.qml qml/Artwork.qml

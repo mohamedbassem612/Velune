@@ -23,7 +23,7 @@ DesktopUpdater::DesktopUpdater(QObject *parent)
     : QObject(parent) {
     // Development builds have no release version to compare against.
     // Give the main window and its QML scene time to appear before checking.
-#if defined(VELUNE_VERSION) && VELUNE_VERSION[0] != '\0'
+#if VELUNE_HAS_RELEASE_VERSION
     QTimer::singleShot(1800, this, &DesktopUpdater::checkForUpdates);
 #else
     m_status = QStringLiteral("Development build — release updates are disabled.");
@@ -39,7 +39,7 @@ QString DesktopUpdater::releasePageUrl() {
 }
 
 void DesktopUpdater::checkForUpdates() {
-#if !defined(VELUNE_VERSION) || VELUNE_VERSION[0] == '\0'
+#if !VELUNE_HAS_RELEASE_VERSION
     m_updateAvailable = false;
     m_checking = false;
     m_status = QStringLiteral("Development build — release updates are disabled.");
