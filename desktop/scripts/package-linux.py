@@ -36,8 +36,8 @@ out=args.output.resolve()
 def copy(src, dst):
     dst.parent.mkdir(parents=True,exist_ok=True)
     shutil.copy2(src.resolve(),dst)
-for name in ('velune','velune-login'):
-    copy(args.build/name,out/name)
+for name in ('velune', 'velune-login', 'velune-updater-helper'):
+    copy(args.build/name, out/name)
 copy(args.build/'native/velune-audio',out/'native/velune-audio')
 shutil.copytree(args.audio_runtime,out/'native/lib')
 shutil.copytree(args.tools,out/'tools')
@@ -71,7 +71,13 @@ def dependencies(binary, environment=env):
         match=re.match(r'\s*(\S+)\s+=>\s+(/\S+)',line)
         if match:deps.append((match[1],Path(match[2])))
     return deps
-binaries=[out/'velune',out/'velune-login',out/'libexec/QtWebEngineProcess',out/'tools/ffmpeg']
+binaries=[
+    out/'velune',
+    out/'velune-login',
+    out/'velune-updater-helper',
+    out/'libexec/QtWebEngineProcess',
+    out/'tools/ffmpeg',
+]
 binaries+=list((out/'qml').rglob('*.so'))+list((out/'plugins').rglob('*.so'))
 for binary in binaries:
     for name,source in dependencies(binary):

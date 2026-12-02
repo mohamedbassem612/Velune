@@ -14,7 +14,7 @@ $installed = Join-Path $workspace 'installed'
 cmake --install $build --config Release --prefix $installed
 Write-Host "cmake --install staged under $installed :"
 Get-ChildItem -Recurse -Name $installed | ForEach-Object { Write-Host "  $_" }
-Copy-Item "$installed/bin/velune.exe", "$installed/bin/velune-login.exe" $package
+Copy-Item "$installed/bin/velune.exe", "$installed/bin/velune-login.exe", "$installed/bin/velune-updater-helper.exe" $package
 Copy-Item "$installed/native/velune-audio.exe" "$package/native/"
 $qt = $env:QT_ROOT_DIR
 $keychainDll = "$env:RUNNER_TEMP/qtkeychain/install/bin/qt6keychain.dll"
@@ -98,7 +98,7 @@ Copy-Item "$openssl/share/openssl/copyright" "$notices/OpenSSL.txt"
 Copy-Item "$env:RUNNER_TEMP/qtkeychain/source/COPYING" "$notices/QtKeychain.txt"
 
 foreach ($path in @(
-    'velune.exe', 'velune-login.exe', 'native/velune-audio.exe', 'native/lib/mpv-2.dll',
+    'velune.exe', 'velune-login.exe', 'velune-updater-helper.exe', 'native/velune-audio.exe', 'native/lib/mpv-2.dll',
     'native/lib/vulkan-1.dll',
     'Qt6Core.dll', 'platforms/qwindows.dll', 'QtWebEngineProcess.exe',
     'tools/ffmpeg.exe', 'tools/yt-dlp.exe', 'tools/deno.exe'

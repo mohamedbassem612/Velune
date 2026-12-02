@@ -81,5 +81,11 @@ int main(int argc, char **argv) {
                    ? 0
                    : 1;
     }
+
+    // Exit code 43 is reserved for the standalone updater helper.
+    // The helper waits for this process to terminate before replacing files.
+    if (result == 43)
+        return 0;
+
     return result;
 }

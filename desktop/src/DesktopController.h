@@ -27,7 +27,7 @@ class DesktopController : public QObject {
     bool checkingForUpdates() const { return updater.checking(); }
     QString updateStatus() const { return updater.status(); }
     Q_INVOKABLE void checkForUpdates() { updater.checkForUpdates(); }
-    Q_INVOKABLE void installUpdate() { updater.openReleasePage(); }
+    Q_INVOKABLE void installUpdate() { updater.installUpdate(); }
 
   signals:
     void changed();

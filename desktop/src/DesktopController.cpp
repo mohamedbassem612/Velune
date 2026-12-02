@@ -69,7 +69,12 @@ void DesktopController::loadLyrics() {
 DesktopController::DesktopController(Library *l, MusicService *m, ConnectClient *c, Discovery *d, QObject *p)
     : QObject(p), library(l), music(m), connectClient(c), discovery(d) {
     backup = new BackupService(l->directory(), this);
-    connect(&updater, &DesktopUpdater::changed, this, &DesktopController::updateChanged);
+    connect(&updater, &DesktopUpdater::changed,
+        this, &DesktopController::updateChanged);
+connect(&updater, &DesktopUpdater::restartRequested,
+        this, [] {
+            QCoreApplication::exit(43);
+        });
     catalogRefreshTimer.setSingleShot(true);
     connect(&catalogRefreshTimer, &QTimer::timeout, this, &DesktopController::refreshCatalog);
     const auto scheduleCatalogRefresh = [this] {
