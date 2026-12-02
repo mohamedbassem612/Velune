@@ -297,6 +297,38 @@ ScrollView {
             }
         }
         SettingsGroup {
+            visible: settings.matches("Updates", "update version release download install check")
+            objectName: "updatesSettings"
+            title: "Updates"
+            description: backend.updateStatus
+            Flow {
+                Layout.fillWidth: true
+                spacing: 8
+                ActionButton {
+                    text: backend.checkingForUpdates ? "Checking…" : "Check for updates"
+                    enabled: !backend.checkingForUpdates
+                    onClicked: backend.checkForUpdates()
+                }
+                ActionButton {
+                    text: "Update"
+                    primary: true
+                    visible: backend.updateAvailable
+                    onClicked: backend.installUpdate()
+                }
+                ActionButton {
+                    text: "Open release page"
+                    onClicked: backend.installUpdate()
+                }
+            }
+            Text {
+                visible: backend.updateAvailable
+                text: "Velune " + backend.updateStatus
+                color: "#aaaaaa"
+                wrapMode: Text.WordWrap
+                Layout.fillWidth: true
+            }
+        }
+        SettingsGroup {
             visible: settings.matches("Privacy", "listening listen search history pause clear delete statistics tracking")
             objectName: "privacySettings"
             title: "Privacy & history"

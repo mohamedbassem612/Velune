@@ -1,4 +1,5 @@
 #pragma once
+#include "DesktopUpdater.h"
 #include "services/BackupService.h"
 #include "services/Discovery.h"
 #include "services/MusicService.h"
@@ -11,6 +12,9 @@ class DesktopController : public QObject {
     Q_OBJECT
     Q_PROPERTY(QVariantMap state READ state NOTIFY changed)
     Q_PROPERTY(qreal playbackPosition READ playbackPosition NOTIFY playbackPositionChanged)
+    Q_PROPERTY(bool updateAvailable READ updateAvailable NOTIFY updateChanged)
+    Q_PROPERTY(bool checkingForUpdates READ checkingForUpdates NOTIFY updateChanged)
+    Q_PROPERTY(QString updateStatus READ updateStatus NOTIFY updateChanged)
   public:
     DesktopController(Library *, MusicService *, ConnectClient *, Discovery *, QObject *parent = nullptr);
     QVariantMap state() const {
@@ -19,8 +23,15 @@ class DesktopController : public QObject {
     qreal playbackPosition() const;
     Q_INVOKABLE void action(QString name, QVariantMap args = {});
     Q_INVOKABLE QString artwork(QVariantMap track) const;
+    bool updateAvailable() const { return updater.updateAvailable(); }
+    bool checkingForUpdates() const { return updater.checking(); }
+    QString updateStatus() const { return updater.status(); }
+    Q_INVOKABLE void checkForUpdates() { updater.checkForUpdates(); }
+    Q_INVOKABLE void installUpdate() { updater.openReleasePage(); }
+
   signals:
     void changed();
+    void updateChanged();
     void playbackPositionChanged();
     void notification(QString text);
     void downloadFolderRequired();
@@ -32,6 +43,7 @@ class DesktopController : public QObject {
     ConnectClient *connectClient;
     Discovery *discovery;
     BackupService *backup;
+    DesktopUpdater updater;
     QJsonObject view;
     qreal playbackBasePosition = 0;
     QElapsedTimer remotePosition;
