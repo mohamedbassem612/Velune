@@ -23,8 +23,8 @@ scene_file = Path(
 scene = scene_file.read_text(encoding="utf-8")
 
 match = re.search(
-    r"private\\s+val\\s+WhatsNewContent\\s*:[\\s\\S]*?=\\s*"
-    r"(?:mapOf\\(([\\s\\S]*?)\\)|emptyMap\\(\\))",
+    r"private\s+val\s+WhatsNewContent\s*:[\s\S]*?=\s*"
+    r"(?:mapOf\(([\s\S]*?)\)|emptyMap\(\))",
     scene,
 )
 if not match:
@@ -32,7 +32,7 @@ if not match:
 
 map_body = match.group(1) or ""
 versions = set(
-    re.findall(r'^\\s*"([^"]+)"\\s+to\\s+listOf\\s*\\(', map_body, re.MULTILINE)
+    re.findall(r'^\s*"([^"]+)"\s+to\s+listOf\s*\(', map_body, re.MULTILINE)
 )
 
 if version not in versions:
