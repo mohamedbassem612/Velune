@@ -40,6 +40,7 @@ data class ReleaseInfo(
     val htmlUrl: String,
     val apkUrl: String? = null,
     val apkSizeBytes: Long? = null,
+    val deltaManifestUrl: String? = null,
 )
 
 private data class ReleasesNetworkResult(

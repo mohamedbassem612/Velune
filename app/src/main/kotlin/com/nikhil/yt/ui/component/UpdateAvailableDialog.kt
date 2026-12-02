@@ -27,6 +27,8 @@ import com.nikhil.yt.R
 import com.nikhil.yt.utils.ApkInstaller
 import com.nikhil.yt.utils.ReleaseInfo
 import com.nikhil.yt.utils.InvalidUpdatePackageException
+import com.nikhil.yt.utils.DeltaUpdater
+import com.nikhil.yt.BuildConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -178,7 +180,17 @@ fun UpdateAvailableDialog(
                         progress = -1
                         downloadJob = scope.launch {
                             try {
-                                val file = ApkInstaller.download(context, apkUrl) { progress = it }
+                                val delta = DeltaUpdater.tryUpdate(
+                                    context = context,
+                                    manifestUrl = release.deltaManifestUrl,
+                                    expectedDevice = BuildConfig.FLAVOR_device,
+                                    onProgress = { progress = it },
+                                )
+                                val file = if (delta != null) {
+                                    delta.apk
+                                } else {
+                                    ApkInstaller.download(context, apkUrl) { progress = it }
+                                }
                                 readyFile = file
                                 // Keep the completed package and let the user install when ready.
                             } catch (e: CancellationException) {

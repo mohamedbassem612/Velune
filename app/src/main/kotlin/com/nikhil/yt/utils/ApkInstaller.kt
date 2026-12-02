@@ -46,7 +46,7 @@ object ApkInstaller {
     }
 
     @Suppress("DEPRECATION")
-    private fun validate(context: Context, file: File) {
+    internal fun validateUpdate(context: Context, file: File) {
         val manager = context.packageManager
         val signingFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             PackageManager.GET_SIGNING_CERTIFICATES
@@ -61,6 +61,26 @@ object ApkInstaller {
         ) {
             throw InvalidUpdatePackageException()
         }
+    }
+
+    @Suppress("DEPRECATION")
+    internal fun signingCertificateSha256(context: Context, file: File): String {
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            PackageManager.GET_SIGNING_CERTIFICATES
+        } else {
+            PackageManager.GET_SIGNATURES
+        }
+        val archive = context.packageManager.getPackageArchiveInfo(file.absolutePath, flags)
+            ?: throw InvalidUpdatePackageException()
+        val signatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            archive.signingInfo?.apkContentsSigners
+        } else {
+            archive.signatures
+        } ?: throw InvalidUpdatePackageException()
+        require(signatures.size == 1) { "Multiple APK signers are not supported" }
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(signatures.single().toByteArray())
+        return digest.joinToString("") { "%02x".format(it) }
     }
 
     suspend fun cleanupInstalledUpdates(context: Context) = withContext(Dispatchers.IO) {
@@ -80,7 +100,7 @@ object ApkInstaller {
 
     fun downloaded(context: Context, url: String): File? {
         val file = ResumableUpdateDownload.completed(directory(context), url) ?: return null
-        return try { validate(context, file); file } catch (_: InvalidUpdatePackageException) { file.delete(); null }
+        return try { validateUpdate(context, file); file } catch (_: InvalidUpdatePackageException) { file.delete(); null }
     }
 
     suspend fun download(context: Context, url: String, onProgress: (Int) -> Unit): File =
@@ -88,12 +108,12 @@ object ApkInstaller {
             withContext(Dispatchers.Main) { onProgress(progress) }
         }.also { file ->
             withContext(Dispatchers.IO) {
-                try { validate(context, file) } catch (e: InvalidUpdatePackageException) { file.delete(); throw e }
+                try { validateUpdate(context, file) } catch (e: InvalidUpdatePackageException) { file.delete(); throw e }
             }
         }
 
     fun install(context: Context, file: File) {
-        try { validate(context, file) } catch (e: InvalidUpdatePackageException) {
+        try { validateUpdate(context, file) } catch (e: InvalidUpdatePackageException) {
             if (file.parentFile == directory(context)) file.delete()
             throw e
         }

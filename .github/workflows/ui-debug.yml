@@ -2,7 +2,7 @@ name: Feature Debug APK
 
 on:
   push:
-    branches: ["ui-testing", "feat/smart-quick-picks"]
+    branches: ["ui-testing", "feat/smart-quick-picks", "android-incremental-updates"]
   workflow_dispatch:
 
 permissions:
