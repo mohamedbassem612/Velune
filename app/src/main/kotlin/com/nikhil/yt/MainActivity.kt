@@ -709,9 +709,8 @@ class MainActivity : ComponentActivity() {
 
                     val navigationItems = remember { Screens.MainScreens }
                     val (slimNav) = rememberPreference(SlimNavBarKey, defaultValue = false)
-                    val useMusicPlayer by rememberPreference(com.nikhil.yt.constants.UseMusicPlayerKey, true)
                     val useNewMiniPlayerDesign by rememberPreference(UseNewMiniPlayerDesignKey, true)
-                    val miniPlayerHeight = if (useMusicPlayer && useNewMiniPlayerDesign) with(density) {
+                    val miniPlayerHeight = if (useNewMiniPlayerDesign) with(density) {
                         (44.sp.toDp() + 16.dp).coerceAtLeast(MiniPlayerHeight)
                     } else MiniPlayerHeight
                     val defaultOpenTab by rememberEnumPreference(DefaultOpenTabKey, NavigationTab.HOME)
