@@ -36,8 +36,13 @@ import com.nikhil.yt.constants.LastSeenWhatsNewVersionKey
 import com.nikhil.yt.constants.WelcomeShownKey
 import com.nikhil.yt.utils.rememberPreference
 
-// Add version-specific user-facing changes here when needed.
-private val WhatsNewContent: Map<String, List<String>> = emptyMap()
+// Keep these entries in sync with docs/release-notes/v<version>.md.
+// CI checks that the current release version has a matching entry when release notes exist.
+private val WhatsNewContent: Map<String, List<String>> = mapOf(
+    "1.4.15" to listOf(
+        "Old player removed from settings"
+    )
+)
 
 @Composable
 fun WelcomeGate() {
