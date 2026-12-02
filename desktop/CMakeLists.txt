@@ -1,5 +1,13 @@
 cmake_minimum_required(VERSION 3.21)
 project(VeluneDesktop VERSION 0.3.0 LANGUAGES CXX)
+
+# A release workflow passes the release tag without its leading "v".
+# Local and ordinary CI builds intentionally remain unversioned ("dev").
+set(VELUNE_RELEASE_VERSION "" CACHE STRING "Version baked into a release package")
+if(VELUNE_RELEASE_VERSION AND NOT VELUNE_RELEASE_VERSION MATCHES "^[0-9]+\\.[0-9]+\\.[0-9]+$")
+ message(FATAL_ERROR "VELUNE_RELEASE_VERSION must be a semantic version without a leading v")
+endif()
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
@@ -28,7 +36,7 @@ target_compile_definitions(velune_core PRIVATE VELUNE_KEYCHAIN)
 target_link_libraries(velune_core PUBLIC Qt6::Gui Qt6::Network OpenSSL::Crypto PRIVATE qt6keychain)
 qt_add_executable(velune src/main.cpp src/DesktopController.cpp src/DesktopUpdater.cpp src/DesktopUpdater.h)
 target_link_libraries(velune PRIVATE velune_core Qt6::Quick Qt6::QuickControls2)
-target_compile_definitions(velune PRIVATE VELUNE_VERSION="${PROJECT_VERSION}")
+target_compile_definitions(velune PRIVATE VELUNE_VERSION="${VELUNE_RELEASE_VERSION}")
 qt_add_qml_module(velune URI Velune VERSION 1.0 RESOURCE_PREFIX / QML_FILES
  qml/LibraryPage.qml qml/GraphicIcon.qml qml/IconButton.qml
  qml/Main.qml qml/ActionButton.qml qml/TrackRow.qml qml/Artwork.qml

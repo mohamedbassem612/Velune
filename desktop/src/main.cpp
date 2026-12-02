@@ -25,7 +25,11 @@ int main(int argc, char **argv) {
     QGuiApplication app(argc, argv);
     app.setApplicationName("Velune");
     app.setOrganizationName("Velune");
+#if defined(VELUNE_VERSION) && VELUNE_VERSION[0] != '\0'
     app.setApplicationVersion(QStringLiteral(VELUNE_VERSION));
+#else
+    app.setApplicationVersion(QStringLiteral("dev"));
+#endif
     app.setDesktopFileName("velune");
     app.setWindowIcon(QIcon(":/assets/velune.svg"));
     for (const auto &file :
