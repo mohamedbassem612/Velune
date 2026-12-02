@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: Existing release to attach both packages to (blank for Actions artifacts only)
+        description: Existing release to attach both packages and update assets to (blank for Actions artifacts only)
         type: string
 
 permissions:
@@ -50,6 +50,7 @@ jobs:
 
       - name: Package Ubuntu x86_64
         run: |
+          set -euo pipefail
           runtime="$RUNNER_TEMP/velune-mpv"
           mkdir -p "$runtime" "$RUNNER_TEMP/dist"
           mpv=/usr/lib/x86_64-linux-gnu/libmpv.so.2
@@ -164,13 +165,128 @@ jobs:
           path: dist
           merge-multiple: true
 
-      - name: Attach packages to the existing release
+      - name: Validate release and locate previous release
+        id: previous
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.release_tag }}
+        shell: bash
         run: |
+          set -euo pipefail
           [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+
           target=$(git rev-parse --verify "refs/tags/$RELEASE_TAG^{commit}")
           git diff --exit-code "$target" HEAD -- desktop/CMakeLists.txt desktop/src desktop/native desktop/qml desktop/assets
+
           gh release view "$RELEASE_TAG" --json isDraft --jq '.isDraft' | grep -Fx false
-          gh release upload "$RELEASE_TAG" dist/Velune-Desktop-linux-x86_64.tar.gz dist/Velune-Desktop-windows-x64.zip dist/Velune-Desktop-windows-x64-setup.exe
+
+          previous_tag="$(
+            gh release list --limit 100 \
+              --json tagName,isDraft,isPrerelease,publishedAt \
+              --jq "[.[] | select(.isDraft == false and .isPrerelease == false and .tagName != \"$RELEASE_TAG\")] | sort_by(.publishedAt) | last | .tagName // empty"
+          )"
+
+          echo "tag=$previous_tag" >> "$GITHUB_OUTPUT"
+          if [[ -n "$previous_tag" ]]; then
+            echo "Previous published release: $previous_tag"
+          else
+            echo "No previous published release found. This release will publish manifests without delta packages."
+          fi
+
+      - name: Extract platform packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/packages/linux" "$RUNNER_TEMP/packages/windows"
+
+          tar -xzf dist/Velune-Desktop-linux-x86_64.tar.gz \
+            -C "$RUNNER_TEMP/packages/linux"
+
+          unzip -q dist/Velune-Desktop-windows-x64.zip \
+            -d "$RUNNER_TEMP/packages/windows"
+
+          test -d "$RUNNER_TEMP/packages/linux/Velune-Desktop"
+          test -d "$RUNNER_TEMP/packages/windows/Velune-Desktop"
+
+      - name: Download previous manifests when available
+        if: steps.previous.outputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIOUS_TAG: ${{ steps.previous.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/previous"
+
+          gh release download "$PREVIOUS_TAG" \
+            --pattern 'Velune-Desktop-linux-x86_64-manifest.json' \
+            --dir "$RUNNER_TEMP/previous" || true
+
+          gh release download "$PREVIOUS_TAG" \
+            --pattern 'Velune-Desktop-windows-x64-manifest.json' \
+            --dir "$RUNNER_TEMP/previous" || true
+
+      - name: Generate update manifests and delta ZIPs
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          PREVIOUS_TAG: ${{ steps.previous.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${RELEASE_TAG#v}"
+
+          linux_args=(
+            --package "$RUNNER_TEMP/packages/linux/Velune-Desktop"
+            --version "$version"
+            --platform linux-x86_64
+            --manifest "$RUNNER_TEMP/dist/Velune-Desktop-linux-x86_64-manifest.json"
+            --delta "$RUNNER_TEMP/dist/Velune-Desktop-linux-x86_64-delta.zip"
+            --delta-asset "Velune-Desktop-linux-x86_64-delta.zip"
+            --full-package-asset "Velune-Desktop-linux-x86_64.tar.gz"
+          )
+
+          windows_args=(
+            --package "$RUNNER_TEMP/packages/windows/Velune-Desktop"
+            --version "$version"
+            --platform windows-x64
+            --manifest "$RUNNER_TEMP/dist/Velune-Desktop-windows-x64-manifest.json"
+            --delta "$RUNNER_TEMP/dist/Velune-Desktop-windows-x64-delta.zip"
+            --delta-asset "Velune-Desktop-windows-x64-delta.zip"
+            --full-package-asset "Velune-Desktop-windows-x64.zip"
+          )
+
+          if [[ -f "$RUNNER_TEMP/previous/Velune-Desktop-linux-x86_64-manifest.json" ]]; then
+            linux_args+=(--previous-manifest "$RUNNER_TEMP/previous/Velune-Desktop-linux-x86_64-manifest.json")
+          fi
+
+          if [[ -f "$RUNNER_TEMP/previous/Velune-Desktop-windows-x64-manifest.json" ]]; then
+            windows_args+=(--previous-manifest "$RUNNER_TEMP/previous/Velune-Desktop-windows-x64-manifest.json")
+          fi
+
+          python3 desktop/scripts/make_manifest.py "${linux_args[@]}"
+          python3 desktop/scripts/make_manifest.py "${windows_args[@]}"
+
+      - name: Attach packages and update assets to the existing release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          assets=(
+            dist/Velune-Desktop-linux-x86_64.tar.gz
+            dist/Velune-Desktop-windows-x64.zip
+            dist/Velune-Desktop-windows-x64-setup.exe
+            dist/Velune-Desktop-linux-x86_64-manifest.json
+            dist/Velune-Desktop-windows-x64-manifest.json
+          )
+
+          [[ -f dist/Velune-Desktop-linux-x86_64-delta.zip ]] && \
+            assets+=(dist/Velune-Desktop-linux-x86_64-delta.zip)
+
+          [[ -f dist/Velune-Desktop-windows-x64-delta.zip ]] && \
+            assets+=(dist/Velune-Desktop-windows-x64-delta.zip)
+
+          gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber
+
