@@ -15,10 +15,15 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.RandomAccessFile
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
 import java.util.Locale
+
+private const val MAX_PATCH_SIZE = 512L * 1024L * 1024L
+private const val MAX_APK_SIZE = 1024L * 1024L * 1024L
+private const val MAX_PATCH_RATIO = 0.80
 
 private data class UpdateManifest(
     val format: String,
@@ -168,13 +173,12 @@ object DeltaUpdater {
         }
     }
 
-    private suspend fun reportProgress(
+    private fun reportProgress(
         callback: (Int) -> Unit,
         progress: Int
     ) {
-        withContext(Dispatchers.Main) {
-            callback(progress.coerceIn(0, 100))
-        }
+        val value = progress.coerceIn(0, 100)
+        android.os.Handler(android.os.Looper.getMainLooper()).post { callback(value) }
     }
 
     private suspend fun download(
