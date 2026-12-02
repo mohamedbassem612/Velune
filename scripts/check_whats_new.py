@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Ensure the current release's notes are represented in the Welcome scene."""
+"""Require the tagged release notes and Welcome scene to contain identical bullets."""
 
 from pathlib import Path
+import json
 import re
 import sys
 
@@ -10,35 +11,48 @@ if len(sys.argv) != 2:
 
 version = sys.argv[1]
 notes_file = Path("docs/release-notes") / f"v{version}.md"
-
-# Some development builds may use a version without published release notes.
-# Release-tag builds separately require this file in android.yml.
-if not notes_file.is_file():
-    print(f"No release notes for {version}; skipping Welcome scene check.")
-    raise SystemExit(0)
-
 scene_file = Path(
     "app/src/main/kotlin/com/nikhil/yt/ui/component/WelcomeScene.kt"
 )
+
+if not notes_file.is_file():
+    raise SystemExit(f"Missing release notes: {notes_file}")
+
+notes = notes_file.read_text(encoding="utf-8")
+release_items = [
+    line[2:].strip()
+    for line in notes.splitlines()
+    if line.startswith("- ")
+]
+if not release_items:
+    raise SystemExit(f"No release-note bullets found in {notes_file}")
+
 scene = scene_file.read_text(encoding="utf-8")
-
-match = re.search(
-    r"private\s+val\s+WhatsNewContent\s*:[\s\S]*?=\s*"
-    r"(?:mapOf\(([\s\S]*?)\)|emptyMap\(\))",
-    scene,
+entry_pattern = re.compile(
+    rf'(?ms)^\s*"{re.escape(version)}"\s+to\s+listOf\(\s*'
+    rf'((?:\s*"(?:\\.|[^"\\])*"\s*,?\s*)*)\)'
 )
+match = entry_pattern.search(scene)
 if not match:
-    raise SystemExit(f"Could not find WhatsNewContent map in {scene_file}")
-
-map_body = match.group(1) or ""
-versions = set(
-    re.findall(r'^\s*"([^"]+)"\s+to\s+listOf\s*\(', map_body, re.MULTILINE)
-)
-
-if version not in versions:
     raise SystemExit(
-        f"Missing WhatsNewContent entry for {version}. "
-        f"Add it to {scene_file} to match {notes_file}."
+        f"Missing or malformed WhatsNewContent entry for {version} in {scene_file}"
     )
 
-print(f"Welcome scene contains release notes for {version}.")
+scene_items = [
+    json.loads('"' + value + '"')
+    for value in re.findall(r'"((?:\\.|[^"\\])*)"', match.group(1))
+]
+
+if scene_items != release_items:
+    print(f"Release notes ({notes_file}):")
+    for item in release_items:
+        print(f"  - {item}")
+    print(f"Welcome scene ({scene_file}, {version}):")
+    for item in scene_items:
+        print(f"  - {item}")
+    raise SystemExit(
+        f"Release notes and Welcome scene differ for {version}. "
+        "Keep their bullet lists identical and in the same order."
+    )
+
+print(f"Release notes and Welcome scene match for {version}.")
