@@ -4,8 +4,50 @@ on:
   push:
     branches: ["main", "velune-offline-fixes", "Testing-features", "tv"]
     tags: ["v*"]
+    paths:
+      - 'app/**'
+      - 'innertube/**'
+      - 'kugou/**'
+      - 'lrclib/**'
+      - 'lastfm/**'
+      - 'simpmusic/**'
+      - 'betterlyrics/**'
+      - 'kizzy/**'
+      - 'canvas/**'
+      - 'gradle/**'
+      - 'gradlew'
+      - 'gradlew.bat'
+      - 'settings.gradle.kts'
+      - 'build.gradle.kts'
+      - 'gradle.properties'
+      - 'lint.xml'
+      - 'scripts/**'
+      - 'docs/release-notes/**'
+      - '.github/workflows/android.yml'
+
   pull_request:
     branches: ["main"]
+    paths:
+      - 'app/**'
+      - 'innertube/**'
+      - 'kugou/**'
+      - 'lrclib/**'
+      - 'lastfm/**'
+      - 'simpmusic/**'
+      - 'betterlyrics/**'
+      - 'kizzy/**'
+      - 'canvas/**'
+      - 'gradle/**'
+      - 'gradlew'
+      - 'gradlew.bat'
+      - 'settings.gradle.kts'
+      - 'build.gradle.kts'
+      - 'gradle.properties'
+      - 'lint.xml'
+      - 'scripts/**'
+      - 'docs/release-notes/**'
+      - '.github/workflows/android.yml'
+
   workflow_dispatch:
     inputs:
       release_version:
