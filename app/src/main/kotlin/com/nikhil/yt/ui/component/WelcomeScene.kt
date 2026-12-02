@@ -37,10 +37,13 @@ import com.nikhil.yt.constants.WelcomeShownKey
 import com.nikhil.yt.utils.rememberPreference
 
 // Keep these entries in sync with docs/release-notes/v<version>.md.
-// CI checks that the current release version has a matching entry when release notes exist.
+// CI checks that the current release notes and this list match exactly.
 private val WhatsNewContent: Map<String, List<String>> = mapOf(
-    "1.4.15" to listOf(
-        "Old player removed from settings"
+    "1.4.16" to listOf(
+        "Welcome back screen after updating",
+        "Old player removed from settings",
+        "TV: Check for updates in Settings with an in-app update dialog",
+        "Desktop: Check for updates in Settings and open the GitHub release page"
     )
 )
 
