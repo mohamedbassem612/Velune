@@ -70,8 +70,6 @@ import com.nikhil.yt.constants.LibraryFilter
 import com.nikhil.yt.constants.LyricsClickKey
 import com.nikhil.yt.constants.LyricsScrollKey
 import com.nikhil.yt.constants.LyricsTextPositionKey
-import com.nikhil.yt.constants.PlayerDesignStyle
-import com.nikhil.yt.constants.PlayerDesignStyleKey
 import com.nikhil.yt.constants.UseNewMiniPlayerDesignKey
 import com.nikhil.yt.constants.PlayerBackgroundStyle
 import com.nikhil.yt.constants.PlayerBackgroundStyleKey
@@ -136,10 +134,9 @@ fun AppearanceSettings(
         DarkModeKey,
         defaultValue = DarkMode.ON
     )
-    val (useMusicPlayer, onUseMusicPlayerChange) = rememberPreference(com.nikhil.yt.constants.UseMusicPlayerKey, true)
-    val (playerDesignStyle, onPlayerDesignStyleChange) = rememberEnumPreference(
-        PlayerDesignStyleKey,
-        defaultValue = PlayerDesignStyle.V3
+    val useMusicPlayer by rememberPreference(
+        com.nikhil.yt.constants.UseMusicPlayerKey,
+        defaultValue = true
     )
     val (useNewMiniPlayerDesign, onUseNewMiniPlayerDesignChange) = rememberPreference(
         UseNewMiniPlayerDesignKey,
@@ -396,31 +393,6 @@ fun AppearanceSettings(
             title = stringResource(R.string.player),
         )
 
-        SwitchPreference(
-            title = { Text(stringResource(R.string.music_player_design)) },
-            description = stringResource(R.string.music_player_design_description),
-            icon = { Icon(painterResource(R.drawable.music_note), null) },
-            checked = useMusicPlayer,
-            onCheckedChange = onUseMusicPlayerChange,
-        )
-        if (!useMusicPlayer) {
-            EnumListPreference(
-                title = { Text(stringResource(R.string.player_design_style)) },
-                icon = { Icon(painterResource(R.drawable.palette), null) },
-                selectedValue = playerDesignStyle,
-                onValueSelected = onPlayerDesignStyleChange,
-                valueText = {
-                    when (it) {
-                        PlayerDesignStyle.V1 -> stringResource(R.string.player_design_v1)
-                        PlayerDesignStyle.V2 -> stringResource(R.string.player_design_v2)
-                        PlayerDesignStyle.V3 -> stringResource(R.string.player_design_v3)
-                        PlayerDesignStyle.V4 -> stringResource(R.string.player_design_v4)
-                        PlayerDesignStyle.V5 -> stringResource(R.string.player_design_v5)
-                    }
-                },
-            )
-
-        }
         SwitchPreference(
             title = { Text(stringResource(R.string.new_mini_player_design)) },
             icon = { Icon(painterResource(R.drawable.nav_bar), null) },

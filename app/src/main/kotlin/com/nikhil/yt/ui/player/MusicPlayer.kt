@@ -61,11 +61,6 @@ fun BottomSheetPlayer(
     pureBlack: Boolean,
     miniPlayerHeight: Dp = MiniPlayerHeight,
 ) {
-    val useMusicPlayer by com.nikhil.yt.utils.rememberPreference(com.nikhil.yt.constants.UseMusicPlayerKey, true)
-    if (!useMusicPlayer) {
-        LegacyBottomSheetPlayer(state, navController, modifier, pureBlack)
-        return
-    }
     val connection = LocalPlayerConnection.current ?: return
     val metadata by connection.mediaMetadata.collectAsState()
     val isPlaying by connection.isPlaying.collectAsState()
