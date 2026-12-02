@@ -1157,12 +1157,14 @@ class MainActivity : ComponentActivity() {
                                                     }
                                                 },
                                                 actions = {
-                                                    IconButton(onClick = { navController.navigate("settings") }) {
-                                                        Icon(
-                                                            painter = painterResource(R.drawable.settings),
-                                                            contentDescription = stringResource(R.string.settings),
-                                                            modifier = Modifier.size(24.dp)
-                                                        )
+                                                    if (currentRoute != Screens.Home.route) {
+                                                        IconButton(onClick = { navController.navigate("settings") }) {
+                                                            Icon(
+                                                                painter = painterResource(R.drawable.settings),
+                                                                contentDescription = stringResource(R.string.settings),
+                                                                modifier = Modifier.size(24.dp)
+                                                            )
+                                                        }
                                                     }
                                                 },
                                                 scrollBehavior = currentScrollBehavior,
