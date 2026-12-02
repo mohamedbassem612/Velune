@@ -1,6 +1,7 @@
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDir>
+#include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
 #include <QHash>
@@ -15,6 +16,7 @@
 #include <QDateTime>
 
 #include <algorithm>
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
@@ -290,7 +292,7 @@ bool readManifest(const QString &path, Manifest *manifest) {
         const double rawSize = item.value(QStringLiteral("size")).toDouble();
 
         if (rawSize < 0
-            || rawSize > static_cast<double>(std::numeric_limits<qint64>::max())
+            || rawSize > static_cast<double>((std::numeric_limits<qint64>::max)())
             || rawSize != static_cast<double>(static_cast<qint64>(rawSize))) {
             return fail(QStringLiteral("Manifest contains an invalid file size"));
         }
@@ -729,7 +731,6 @@ bool extractArchive(const Options &options,
         error);
 #endif
 }
-
 QString packageRoot(const QString &extractionRoot, bool delta) {
     QDir root(extractionRoot);
 
@@ -1106,56 +1107,17 @@ bool restartApplication(const Options &options, QString *error) {
 
     qint64 newPid = -1;
 
-#ifdef Q_OS_WIN
-    const QString commandLine = QProcess::splitCommand(
-        QProcess::quoteArg(executable) + QLatin1Char(' ')
-        + QProcess::joinCommand(arguments)).join(QLatin1Char(' '));
-
-    STARTUPINFOW startupInfo{};
-    startupInfo.cb = sizeof(startupInfo);
-    PROCESS_INFORMATION processInfo{};
-
-    QString mutableCommandLine = commandLine;
-    mutableCommandLine.replace(QLatin1Char('/'), QLatin1Char('\\'));
-
-    if (!CreateProcessW(
-            reinterpret_cast<LPCWSTR>(executable.utf16()),
-            reinterpret_cast<LPWSTR>(mutableCommandLine.data()),
-            nullptr,
-            nullptr,
-            FALSE,
-            0,
-            nullptr,
-            reinterpret_cast<LPCWSTR>(options.workingDirectory.utf16()),
-            &startupInfo,
-            &processInfo)) {
-        if (error)
-            *error = QStringLiteral("Could not restart Velune (Windows error %1)")
-                         .arg(GetLastError());
-        return false;
-    }
-
-    CloseHandle(processInfo.hThread);
-    CloseHandle(processInfo.hProcess);
-    return true;
-#else
-    QProcess process;
-    process.setProgram(executable);
-    process.setArguments(arguments);
-    process.setWorkingDirectory(options.workingDirectory);
-    process.setStandardInputFile(QProcess::nullDevice());
-    process.setStandardOutputFile(QProcess::nullDevice());
-    process.setStandardErrorFile(QProcess::nullDevice());
-    process.startDetached(&newPid);
-
-    if (newPid <= 0) {
+    if (!QProcess::startDetached(
+            executable,
+            arguments,
+            options.workingDirectory,
+            &newPid)) {
         if (error)
             *error = QStringLiteral("Could not restart Velune");
         return false;
     }
 
     return true;
-#endif
 }
 
 bool performUpdate(const Options &options) {
