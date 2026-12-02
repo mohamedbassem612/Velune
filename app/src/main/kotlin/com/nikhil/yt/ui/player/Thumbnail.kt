@@ -651,6 +651,14 @@ fun Thumbnail(
                                             )
                                         }
                                     } else {
+                                        if (isPlaying) {
+                                            PlayerVisualizer(
+                                                isPlaying = true,
+                                                audioSessionId = playerConnection.player.audioSessionId,
+                                                color = textBackgroundColor,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        } else {
                                         val primaryCanvasUrl = canvasArtwork?.animated
                                         val fallbackCanvasUrl = canvasArtwork?.videoUrl
                                         
@@ -683,6 +691,7 @@ fun Thumbnail(
                                                 isPlaying = isPlaying,
                                                 modifier = Modifier.fillMaxSize(),
                                             )
+                                        }
                                         }
                                     }
                                 }
