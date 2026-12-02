@@ -213,7 +213,7 @@ fun AboutScreen(
                     title = "Check for updates",
                     subtitle = if (isCheckingUpdate) "Checking..." else "Current version v${BuildConfig.VERSION_NAME}",
                     onClick = if (isCheckingUpdate) null else ({
-                        if (BuildConfig.DEBUG) {
+                        if (BuildConfig.DEBUG && !BuildConfig.UPDATE_REPO.endsWith("Velune-update-test")) {
                             android.widget.Toast.makeText(
                                 context,
                                 "Updates are disabled in debug builds",

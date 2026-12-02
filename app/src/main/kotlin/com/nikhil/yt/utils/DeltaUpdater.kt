@@ -409,6 +409,28 @@ object DeltaUpdater {
      * Returns null when delta cannot safely be used.
      * The caller must then download the full APK.
      */
+    /** Size of the delta patch if one applies to the installed version, else null. */
+    suspend fun peekPatchSize(context: Context, manifestUrl: String?): Long? =
+        withContext(Dispatchers.IO) {
+            if (manifestUrl.isNullOrBlank() || !manifestUrl.startsWith("https://", ignoreCase = true)) {
+                return@withContext null
+            }
+            try {
+                val conn = URL(manifestUrl).openConnection() as HttpURLConnection
+                conn.connectTimeout = 10_000
+                conn.readTimeout = 10_000
+                val text = conn.inputStream.use { it.readBytes().toString(Charsets.UTF_8) }
+                conn.disconnect()
+                val json = JSONObject(text)
+                if (json.getLong("baseVersionCode") != installedVersionCode(context)) return@withContext null
+                json.getLong("patchSizeBytes").takeIf { it > 0L }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                null
+            }
+        }
+
     suspend fun tryUpdate(
         context: Context,
         manifestUrl: String?,
