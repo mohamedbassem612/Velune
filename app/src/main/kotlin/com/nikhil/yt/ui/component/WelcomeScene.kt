@@ -44,6 +44,9 @@ private val WhatsNewContent: Map<String, List<String>> = mapOf(
         "Old player removed from settings",
         "TV: Check for updates in Settings with an in-app update dialog",
         "Desktop: Check for updates in Settings and open the GitHub release page"
+    ),
+    "1.4.17" to listOf(
+        "Test release - no changes from 1.4.16"
     )
 )
 
