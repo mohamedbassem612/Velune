@@ -239,8 +239,8 @@ jobs:
             --package "$RUNNER_TEMP/packages/linux/Velune-Desktop"
             --version "$version"
             --platform linux-x86_64
-            --manifest "$RUNNER_TEMP/dist/Velune-Desktop-linux-x86_64-manifest.json"
-            --delta "$RUNNER_TEMP/dist/Velune-Desktop-linux-x86_64-delta.zip"
+            --manifest "dist/Velune-Desktop-linux-x86_64-manifest.json"
+            --delta "dist/Velune-Desktop-linux-x86_64-delta.zip"
             --delta-asset "Velune-Desktop-linux-x86_64-delta.zip"
             --full-package-asset "Velune-Desktop-linux-x86_64.tar.gz"
           )
@@ -249,8 +249,8 @@ jobs:
             --package "$RUNNER_TEMP/packages/windows/Velune-Desktop"
             --version "$version"
             --platform windows-x64
-            --manifest "$RUNNER_TEMP/dist/Velune-Desktop-windows-x64-manifest.json"
-            --delta "$RUNNER_TEMP/dist/Velune-Desktop-windows-x64-delta.zip"
+            --manifest "dist/Velune-Desktop-windows-x64-manifest.json"
+            --delta "dist/Velune-Desktop-windows-x64-delta.zip"
             --delta-asset "Velune-Desktop-windows-x64-delta.zip"
             --full-package-asset "Velune-Desktop-windows-x64.zip"
           )
