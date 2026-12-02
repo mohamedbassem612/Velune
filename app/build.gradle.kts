@@ -26,6 +26,7 @@ android {
         targetSdk = 36
         versionCode = System.getenv("RELEASE_VERSION_CODE")?.toIntOrNull() ?: 10403
         versionName = System.getenv("RELEASE_VERSION_NAME") ?: "1.4.3"
+        buildConfigField("String", "UPDATE_REPO", "\"mohamedbassem612/Velune\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
@@ -119,6 +120,8 @@ android {
         }
         debug {
             applicationIdSuffix = ".debug"
+            // Debug builds read updates from a separate test repo so test releases never reach real users.
+            buildConfigField("String", "UPDATE_REPO", "\"mohamedbassem612/Velune-update-test\"")
             isDebuggable = true
         }
     }
