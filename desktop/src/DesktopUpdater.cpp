@@ -3,6 +3,7 @@
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDesktopServices>
+#include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -11,7 +12,9 @@
 #include <QNetworkRequest>
 #include <QProcess>
 #include <QSaveFile>
+#include <QSet>
 #include <QSysInfo>
+#include <QTimer>
 #include <QUrlQuery>
 #include <QVersionNumber>
 
@@ -653,7 +656,6 @@ bool DesktopUpdater::validateManifest(
 
     return true;
 }
-
 void DesktopUpdater::requestArchive(const QUrl &url)
 {
     if (!isValidHttpsUrl(url)) {
@@ -830,8 +832,10 @@ bool DesktopUpdater::verifyDownloadedArchive(
     // Reject HTML error pages and other obvious non-archive responses.
     const QByteArray prefix = file.peek(512);
 
-    if (prefix.startsWith("<!DOCTYPE html", Qt::CaseInsensitive) ||
-        prefix.startsWith("<html", Qt::CaseInsensitive) ||
+    if (prefix.left(14).compare(
+            QByteArrayLiteral("<!DOCTYPE html"), Qt::CaseInsensitive) == 0 ||
+        prefix.left(5).compare(
+            QByteArrayLiteral("<html"), Qt::CaseInsensitive) == 0 ||
         prefix.startsWith("{\"message\"")) {
         return failVerification(QStringLiteral(
             "The server returned an error document instead of an archive"));
@@ -934,10 +938,10 @@ void DesktopUpdater::startHelper()
     for (const QString &argument : originalArguments)
         restartArguments.append(argument);
 
-    const QByteArray encodedRestartArguments =
-        QJsonDocument(restartArguments).toJson(QJsonDocument::Compact)
-            .toBase64(QByteArray::Base64UrlEncoding |
-                      QByteArray::OmitTrailingEquals);
+    // The helper expects a JSON string array, not Base64.
+    const QString encodedRestartArguments =
+        QString::fromUtf8(
+            QJsonDocument(restartArguments).toJson(QJsonDocument::Compact));
 
     QStringList arguments;
     arguments
@@ -950,11 +954,10 @@ void DesktopUpdater::startHelper()
         << QStringLiteral("--working-directory") << workingDirectory
         << QStringLiteral("--platform") << m_platform
         << QStringLiteral("--version") << m_latestVersion
+        << QStringLiteral("--delta")
+        << (m_usingDelta ? QStringLiteral("1") : QStringLiteral("0"))
         << QStringLiteral("--restart-args")
-        << QString::fromLatin1(encodedRestartArguments);
-
-    if (m_usingDelta)
-        arguments << QStringLiteral("--delta");
+        << encodedRestartArguments;
 
     // Keep the temporary directory alive after this process exits. The helper
     // reads the archive and manifest from it, and removes it after completion.
