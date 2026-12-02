@@ -156,6 +156,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import com.nikhil.yt.utils.PreferenceStore
+import com.nikhil.yt.ui.component.WelcomeGate
 import kotlinx.coroutines.withContext
 import com.nikhil.yt.constants.AppBarHeight
 import com.nikhil.yt.constants.AppLanguageKey
@@ -1030,6 +1031,8 @@ class MainActivity : ComponentActivity() {
                     val offlineSongs by remember(offlineSongAvailability, lifecycle) {
                         offlineSongAvailability.state.flowWithLifecycle(lifecycle)
                     }.collectAsState(initial = OfflineSongState())
+
+                    WelcomeGate()
 
                     CompositionLocalProvider(
                         LocalOfflineSongState provides offlineSongs,
