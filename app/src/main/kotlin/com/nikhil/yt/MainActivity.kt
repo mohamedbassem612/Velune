@@ -8,6 +8,7 @@
 
 package com.nikhil.yt
 
+import com.nikhil.yt.ui.component.WelcomeGate
 import com.nikhil.yt.ui.component.MusicBottomNavigation
 import android.annotation.SuppressLint
 import android.Manifest
@@ -1030,6 +1031,8 @@ class MainActivity : ComponentActivity() {
                     val offlineSongs by remember(offlineSongAvailability, lifecycle) {
                         offlineSongAvailability.state.flowWithLifecycle(lifecycle)
                     }.collectAsState(initial = OfflineSongState())
+
+                    WelcomeGate()
 
                     CompositionLocalProvider(
                         LocalOfflineSongState provides offlineSongs,
