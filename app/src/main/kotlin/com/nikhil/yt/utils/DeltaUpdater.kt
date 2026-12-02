@@ -10,6 +10,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
+import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.File
 import java.io.FileInputStream
@@ -412,22 +413,75 @@ object DeltaUpdater {
     /** Size of the delta patch if one applies to the installed version, else null. */
     suspend fun peekPatchSize(context: Context, manifestUrl: String?): Long? =
         withContext(Dispatchers.IO) {
-            if (manifestUrl.isNullOrBlank() || !manifestUrl.startsWith("https://", ignoreCase = true)) {
+            if (manifestUrl.isNullOrBlank() ||
+                !manifestUrl.startsWith("https://", ignoreCase = true)
+            ) {
                 return@withContext null
             }
+
+            val connection = try {
+                URL(manifestUrl).openConnection() as HttpURLConnection
+            } catch (_: Exception) {
+                return@withContext null
+            }
+
             try {
-                val conn = URL(manifestUrl).openConnection() as HttpURLConnection
-                conn.connectTimeout = 10_000
-                conn.readTimeout = 10_000
-                val text = conn.inputStream.use { it.readBytes().toString(Charsets.UTF_8) }
-                conn.disconnect()
-                val json = JSONObject(text)
-                if (json.getLong("baseVersionCode") != installedVersionCode(context)) return@withContext null
-                json.getLong("patchSizeBytes").takeIf { it > 0L }
+                connection.connectTimeout = 10_000
+                connection.readTimeout = 10_000
+
+                if (connection.responseCode !in 200..299) {
+                    return@withContext null
+                }
+
+                if (connection.contentLengthLong > MAX_MANIFEST_SIZE) {
+                    return@withContext null
+                }
+
+                val bytes = connection.inputStream.use { input ->
+                    val output = ByteArrayOutputStream()
+                    val buffer = ByteArray(4096)
+                    var total = 0L
+
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+
+                        total += count
+                        if (total > MAX_MANIFEST_SIZE) {
+                            throw IOException("Manifest exceeds allowed size")
+                        }
+
+                        output.write(buffer, 0, count)
+                    }
+
+                    output.toByteArray()
+                }
+
+                val json = JSONObject(String(bytes, Charsets.UTF_8))
+
+                if (json.optLong("baseVersionCode", -1L) !=
+                    installedVersionCode(context)
+                ) {
+                    return@withContext null
+                }
+
+                val patchSize = json.optLong("patchSizeBytes", -1L)
+                val apkSize = json.optLong("apkSizeBytes", -1L)
+
+                if (patchSize !in 1L..MAX_PATCH_SIZE ||
+                    apkSize <= 0L ||
+                    patchSize.toDouble() >= apkSize.toDouble() * MAX_PATCH_RATIO
+                ) {
+                    return@withContext null
+                }
+
+                patchSize
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 null
+            } finally {
+                connection.disconnect()
             }
         }
 
