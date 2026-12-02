@@ -862,12 +862,34 @@ private fun MetroPlayerContent(
         androidx.compose.foundation.layout.BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 32.dp, vertical = 8.dp)) {
             val coverSize = minOf(maxWidth, maxHeight)
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                coil3.compose.AsyncImage(
-                    model = com.nikhil.yt.utils.SongCover(mediaMetadata.id, mediaMetadata.thumbnailUrl?.toHighResThumbnail()),
-                    contentDescription = null,
-                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                    modifier = Modifier.size(coverSize).clip(RoundedCornerShape(16.dp))
-                )
+                if (isPlaying) {
+                    Box(
+                        modifier = Modifier
+                            .size(coverSize)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Color(0xFF151515)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        PlayerVisualizer(
+                            isPlaying = true,
+                            audioSessionId = playerConnection.player.audioSessionId,
+                            color = textColor,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                } else {
+                    coil3.compose.AsyncImage(
+                        model = com.nikhil.yt.utils.SongCover(
+                            mediaMetadata.id,
+                            mediaMetadata.thumbnailUrl?.toHighResThumbnail()
+                        ),
+                        contentDescription = null,
+                        contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                        modifier = Modifier
+                            .size(coverSize)
+                            .clip(RoundedCornerShape(16.dp))
+                    )
+                }
             }
         }
         Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp)) {
