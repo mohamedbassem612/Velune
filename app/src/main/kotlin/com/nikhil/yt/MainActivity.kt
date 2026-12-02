@@ -471,22 +471,15 @@ class MainActivity : ComponentActivity() {
         }
 
         setPlatformContent({ playerConnection }) {
-            // Needed to see the mp3 files in Music/Velune again after reinstalling the app (asked only once)
-            val audioPermissionLauncher =
-                rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { isGranted ->
-                    if (isGranted) {
-                        restoreMp3LibraryAndRequestWriteAccess()
-                    }
-                }
-            // Songs saved before a reinstall are not owned by the app: Android asks the user before deleting them
-            val deleteMp3Launcher =
-                rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { }
-
             // Request non-destructive write access in bulk so legacy MP3 tags can be restored.
             var pendingMp3WriteTargets by remember {
                 mutableStateOf<List<com.nikhil.yt.playback.Mp3TagTarget>>(emptyList())
             }
             var pendingMp3WriteOffset by remember { mutableStateOf(0) }
+
+            // Declared before the result callback because the callback uses it.
+            var launchMp3WriteRequest:
+                ((List<com.nikhil.yt.playback.Mp3TagTarget>, Int) -> Unit)? = null
 
             val mp3WriteAccessLauncher =
                 rememberLauncherForActivityResult(
@@ -501,7 +494,7 @@ class MainActivity : ComponentActivity() {
 
                         val nextOffset = offset + chunk.size
                         if (nextOffset < targets.size) {
-                            launchMp3WriteRequest(targets, nextOffset)
+                            launchMp3WriteRequest?.invoke(targets, nextOffset)
                         } else {
                             pendingMp3WriteTargets = emptyList()
                             pendingMp3WriteOffset = 0
@@ -513,55 +506,80 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-            fun launchMp3WriteRequest(
-                targets: List<com.nikhil.yt.playback.Mp3TagTarget>,
-                offset: Int
-            ) {
+            // Assigned after the launcher exists, so this lambda can use it.
+            launchMp3WriteRequest = { targets, offset ->
                 val chunk = targets.drop(offset).take(2_000)
-                if (chunk.isEmpty()) return
 
-                runCatching {
-                    val sender = MediaStore.createWriteRequest(
-                        contentResolver,
-                        chunk.map { it.uri }
-                    ).intentSender
+                if (chunk.isNotEmpty()) {
+                    runCatching {
+                        val sender = MediaStore.createWriteRequest(
+                            contentResolver,
+                            chunk.map { it.uri }
+                        ).intentSender
 
-                    pendingMp3WriteTargets = targets
-                    pendingMp3WriteOffset = offset
-                    mp3WriteAccessLauncher.launch(
-                        IntentSenderRequest.Builder(sender).build()
-                    )
-                }.onFailure {
-                    pendingMp3WriteTargets = emptyList()
-                    pendingMp3WriteOffset = 0
-                    reportException(it)
+                        pendingMp3WriteTargets = targets
+                        pendingMp3WriteOffset = offset
+
+                        mp3WriteAccessLauncher.launch(
+                            IntentSenderRequest.Builder(sender).build()
+                        )
+                    }.onFailure {
+                        pendingMp3WriteTargets = emptyList()
+                        pendingMp3WriteOffset = 0
+                        reportException(it)
+                    }
                 }
             }
 
+            // Declared before audioPermissionLauncher, which calls it.
             fun restoreMp3LibraryAndRequestWriteAccess() {
                 downloadUtil.restoreMp3Downloads {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                         lifecycleScope.launch(Dispatchers.IO) {
                             val targets = downloadUtil.mp3FilesNeedingWriteGrant()
+
                             withContext(Dispatchers.Main) {
                                 if (targets.isNotEmpty()) {
-                                    launchMp3WriteRequest(targets, 0)
+                                    launchMp3WriteRequest?.invoke(targets, 0)
                                 }
                             }
                         }
                     }
                 }
             }
+
+            val audioPermissionLauncher =
+                rememberLauncherForActivityResult(
+                    ActivityResultContracts.RequestPermission()
+                ) { isGranted ->
+                    if (isGranted) {
+                        restoreMp3LibraryAndRequestWriteAccess()
+                    }
+                }
+
+            // Existing per-delete consent fallback remains unchanged.
+            val deleteMp3Launcher =
+                rememberLauncherForActivityResult(
+                    ActivityResultContracts.StartIntentSenderForResult()
+                ) { }
+
             LaunchedEffect(Unit) {
                 downloadUtil.deleteConsentRequests.collect { uris ->
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                         runCatching {
-                            val sender = MediaStore.createDeleteRequest(contentResolver, uris).intentSender
-                            deleteMp3Launcher.launch(IntentSenderRequest.Builder(sender).build())
+                            val sender = MediaStore.createDeleteRequest(
+                                contentResolver,
+                                uris
+                            ).intentSender
+
+                            deleteMp3Launcher.launch(
+                                IntentSenderRequest.Builder(sender).build()
+                            )
                         }
                     }
                 }
             }
+
             val requestAudioPermissionOnce: () -> Unit = {
                 val permission = when {
                     Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ->
