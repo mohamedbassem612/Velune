@@ -1,3 +1,4 @@
+
 /*
  * Velune - by Nikhil
  * Nikhil
@@ -293,10 +294,10 @@ constructor(
             }
             downloads.update { current -> result + current }
 
-            // Songs already saved as mp3 (also after a reinstall) count as downloaded
+            // Songs already saved as mp3 (also after a reinstall) count as downloaded.
             restoreMp3Library()
 
-            // Convert old downloads (and any conversion that was interrupted) to mp3
+            // Convert old downloads (and any conversion that was interrupted) to MP3.
             result.values
                 .filter { it.state == Download.STATE_COMPLETED }
                 .forEach { mp3Converter.enqueue(it.request.id) }
@@ -305,7 +306,7 @@ constructor(
 
     fun getDownload(songId: String): Flow<Download?> = downloads.map { it[songId] }
 
-    /** True when the song has an mp3 file in the music folder that can still be opened. */
+    /** True when the song has an MP3 file in the music folder that can still be opened. */
     fun hasMp3(songId: String): Boolean = mp3Library.playableUri(songId) != null
 
     fun saveFromCache(id: String): Boolean {
@@ -313,20 +314,119 @@ constructor(
         return mp3Converter.enqueueFromCache(id) { markMp3Downloaded(listOf(id)) }
     }
 
-    /** Scans the music folder again, used right after the audio permission is granted. */
-    fun restoreMp3Downloads() {
+    /**
+     * Rescans the music folder. [onComplete] is invoked on the main thread after
+     * the restored MP3 index and download state have been updated.
+     */
+    fun restoreMp3Downloads(onComplete: (() -> Unit)? = null) {
         CoroutineScope(Dispatchers.IO).launch {
             restoreMp3Library()
+            if (onComplete != null) {
+                withContext(Dispatchers.Main) {
+                    onComplete()
+                }
+            }
         }
     }
 
+    /**
+     * Returns the registered MP3s which have no confirmed Velune CUSTOM1 tag.
+     * The Activity uses these URIs in one MediaStore.createWriteRequest().
+     *
+     * Call this only after restoreMp3Downloads() has completed.
+     */
+    fun mp3FilesNeedingWriteGrant(): List<Mp3TagTarget> =
+        mp3Library.untaggedFiles()
+
+    /**
+     * Tags the selected restored MP3s after the Activity has received write
+     * permission from MediaStore.createWriteRequest().
+     *
+     * The videoId is the existing song/download ID. No new identity is generated.
+     * The same ID is retained in Mp3Library and in Media3's download state.
+     */
+    fun tagRestoredMp3Files(targets: Collection<Mp3TagTarget>) {
+        if (targets.isEmpty()) return
+
+        CoroutineScope(Dispatchers.IO).launch {
+            val taggedIds = mutableListOf<String>()
+
+            targets.forEach { target ->
+                if (mp3Library.has(target.videoId) &&
+                    mp3Library.writeVideoId(target.uri, target.videoId)
+                ) {
+                    taggedIds += target.videoId
+                }
+            }
+
+            // The MP3 index already contains these IDs. This call only makes
+            // sure the existing Media3-facing downloads state still represents
+            // them as completed downloads; it does not enqueue a network job.
+            markMp3Downloaded(taggedIds)
+        }
+    }
+
+    /**
+     * Builds an exact normalized-title -> videoId lookup from the existing
+     * Room song table. Duplicate titles are excluded because they cannot
+     * identify a unique videoId safely.
+     */
+    private suspend fun uniqueSongIdsByNormalizedTitle(): Map<String, String> {
+        val songs = database.allSongsForMp3Restore()
+
+        return songs
+            .asSequence()
+            .mapNotNull { song ->
+                val normalizedTitle = normalizeRestoreTitle(song.title)
+                if (normalizedTitle.isBlank()) null
+                else normalizedTitle to song.id
+            }
+            .groupBy(
+                keySelector = { it.first },
+                valueTransform = { it.second },
+            )
+            .mapNotNull { (title, ids) ->
+                ids.distinct().singleOrNull()?.let { title to it }
+            }
+            .toMap()
+    }
+
+    private fun normalizeRestoreTitle(value: String): String =
+        value
+            .substringBeforeLast('.', value)
+            .replace('_', ' ')
+            .lowercase()
+            .replace(Regex("[^\\p{L}\\p{N}]+"), " ")
+            .trim()
+            .replace(Regex("\\s+"), " ")
+
     private suspend fun restoreMp3Library() = mp3RestoreMutex.withLock {
-        mp3Library.restoreFromFolder()
+        try {
+            // This query is added to DatabaseDao in the next file.
+            // Only unambiguous database titles are used to recover renamed files.
+            val titleLookup = uniqueSongIdsByNormalizedTitle()
+            mp3Library.restoreFromFolder(titleLookup)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            timber.log.Timber.w(
+                e,
+                "Could not build the song-title lookup for MP3 restoration",
+            )
+            // Still restore files identifiable by their embedded tag or
+            // original filename convention.
+            mp3Library.restoreFromFolder()
+        }
+
         val ids = mp3Library.ids()
+
         try {
             for (chunk in ids.toList().chunked(500)) {
                 val existing = database.getSongsByIds(chunk).mapTo(hashSetOf()) { it.id }
-                val missing = chunk.filterNot { it in existing }.mapNotNull(mp3Library::readSongMetadata)
+                val missing = chunk
+                    .filterNot { it in existing }
+                    .mapNotNull(mp3Library::readSongMetadata)
+
                 if (missing.isNotEmpty()) {
                     database.withTransaction {
                         missing.forEach { insert(it) }
@@ -336,21 +436,32 @@ constructor(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            timber.log.Timber.w(e, "Could not restore song rows from downloaded MP3s")
+            timber.log.Timber.w(
+                e,
+                "Could not restore song rows from downloaded MP3s",
+            )
         }
+
+        // Keep the same videoId keys in the existing MP3 index and downloads map.
+        // This makes restored files appear downloaded without creating a new
+        // Media3 download request or initiating a network download.
         markMp3Downloaded(mp3Library.ids())
     }
 
     /** Makes the app show these songs as downloaded (only for songs the download manager does not know). */
     fun markMp3Downloaded(ids: Collection<String>) {
         if (ids.isEmpty()) return
+
         val now = System.currentTimeMillis()
         downloads.update { map ->
             val updated = map.toMutableMap()
+
             ids.forEach { id ->
                 if (updated[id] == null) {
                     updated[id] = Download(
-                        DownloadRequest.Builder(id, id.toUri()).setCustomCacheKey(id).build(),
+                        DownloadRequest.Builder(id, id.toUri())
+                            .setCustomCacheKey(id)
+                            .build(),
                         Download.STATE_COMPLETED,
                         now,
                         now,
@@ -360,29 +471,41 @@ constructor(
                     )
                 }
             }
+
             updated
         }
     }
 
     /**
-     * Number and total size of the downloaded songs: the mp3 files plus the songs that finished
-     * downloading and are still waiting for the mp3 conversion.
+     * Number and total size of the downloaded songs: the MP3 files plus the songs
+     * that finished downloading and are still waiting for MP3 conversion.
      */
     fun downloadedSongsStats(): Pair<Int, Long> {
         val (mp3Count, mp3Bytes) = mp3Library.stats()
         val mp3Ids = mp3Library.ids()
+
         val pending = runCatching {
-            downloadCache.keys.count { it !in mp3Ids && downloadCache.getCachedSpans(it).isNotEmpty() }
+            downloadCache.keys.count {
+                it !in mp3Ids && downloadCache.getCachedSpans(it).isNotEmpty()
+            }
         }.getOrDefault(0)
-        val cacheBytes = runCatching { downloadCache.cacheSpace }.getOrDefault(0L)
+
+        val cacheBytes = runCatching {
+            downloadCache.cacheSpace
+        }.getOrDefault(0L)
+
         return (mp3Count + pending) to (mp3Bytes + cacheBytes)
     }
 
-    /** Deletes every downloaded song: the mp3 files, the download cache and the download manager list. */
+    /** Deletes every downloaded song: the MP3 files, the download cache and the download manager list. */
     fun clearAllDownloads() {
         CoroutineScope(Dispatchers.IO).launch {
             mp3Library.ids().forEach { removeMp3(it) }
-            runCatching { downloadCache.keys.toList().forEach { downloadCache.removeResource(it) } }
+
+            runCatching {
+                downloadCache.keys.toList().forEach { downloadCache.removeResource(it) }
+            }
+
             runCatching {
                 androidx.media3.exoplayer.offline.DownloadService.sendRemoveAllDownloads(
                     appContext,
@@ -399,15 +522,15 @@ constructor(
         if (needsConsent != null) requestDeleteConsent(needsConsent)
     }
 
-    // Files Android does not let us delete silently are collected for a moment and sent together,
-    // so removing a whole playlist shows one permission dialog and not one per song.
+    // Files Android does not let us delete silently are collected for a moment
+    // and sent together, so removing a whole playlist shows one permission dialog.
     private val deleteConsentLock = Any()
     private val pendingDeleteConsent = mutableSetOf<Uri>()
     private var deleteConsentJob: Job? = null
     private val deleteConsentScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val deleteConsentFlow = MutableSharedFlow<List<Uri>>(extraBufferCapacity = 8)
 
-    /** Lists of mp3 files that need the user's permission to be deleted (collected by the main screen). */
+    /** Lists of MP3 files that need the user's permission to be deleted. */
     val deleteConsentRequests: SharedFlow<List<Uri>> = deleteConsentFlow.asSharedFlow()
 
     private fun requestDeleteConsent(uri: Uri) {
@@ -416,9 +539,13 @@ constructor(
             deleteConsentJob?.cancel()
             deleteConsentJob = deleteConsentScope.launch {
                 delay(500)
+
                 val batch = synchronized(deleteConsentLock) {
-                    pendingDeleteConsent.toList().also { pendingDeleteConsent.clear() }
+                    pendingDeleteConsent.toList().also {
+                        pendingDeleteConsent.clear()
+                    }
                 }
+
                 deleteConsentFlow.emit(batch)
             }
         }
@@ -428,7 +555,9 @@ constructor(
         return runCatching {
             val codecList = MediaCodecList(MediaCodecList.ALL_CODECS)
             codecList.codecInfos.any { info ->
-                !info.isEncoder && info.supportedTypes.any { it.equals(mimeType, ignoreCase = true) }
+                !info.isEncoder && info.supportedTypes.any {
+                    it.equals(mimeType, ignoreCase = true)
+                }
             }
         }.getOrDefault(false)
     }
@@ -438,7 +567,9 @@ constructor(
             if (exception == null || isProbablyThrottleSignal(exception)) {
                 consecutiveThrottleSignals.incrementAndGet()
             } else {
-                consecutiveThrottleSignals.updateAndGet { strikes -> maxOf(1, strikes) }
+                consecutiveThrottleSignals.updateAndGet { strikes ->
+                    maxOf(1, strikes)
+                }
             }
 
         val reducedParallelDownloads =
@@ -446,7 +577,10 @@ constructor(
                 nextStrikeCount >= 4 -> MIN_PARALLEL_DOWNLOADS
                 nextStrikeCount >= 2 -> DEFAULT_MAX_PARALLEL_DOWNLOADS - 1
                 else -> currentMaxParallelDownloads
-            }.coerceIn(MIN_PARALLEL_DOWNLOADS, DEFAULT_MAX_PARALLEL_DOWNLOADS)
+            }.coerceIn(
+                MIN_PARALLEL_DOWNLOADS,
+                DEFAULT_MAX_PARALLEL_DOWNLOADS,
+            )
 
         val cooldownMs =
             when {
@@ -461,7 +595,10 @@ constructor(
         }
 
         if (cooldownMs > 0) {
-            cooldownUntilMs = maxOf(cooldownUntilMs, System.currentTimeMillis() + cooldownMs)
+            cooldownUntilMs = maxOf(
+                cooldownUntilMs,
+                System.currentTimeMillis() + cooldownMs,
+            )
         }
     }
 
@@ -470,7 +607,9 @@ constructor(
             if (strikes > 0) strikes - 1 else 0
         }
 
-        if (remainingStrikes == 0 && currentMaxParallelDownloads != DEFAULT_MAX_PARALLEL_DOWNLOADS) {
+        if (remainingStrikes == 0 &&
+            currentMaxParallelDownloads != DEFAULT_MAX_PARALLEL_DOWNLOADS
+        ) {
             currentMaxParallelDownloads = DEFAULT_MAX_PARALLEL_DOWNLOADS
             downloadManager.maxParallelDownloads = DEFAULT_MAX_PARALLEL_DOWNLOADS
         }
@@ -486,9 +625,16 @@ constructor(
         }.lowercase()
 
         return listOf(
-            "429", "403", "quota", "rate", "too many",
-            "temporarily unavailable", "timed out", "timeout",
-            "unavailable", "reset by peer"
+            "429",
+            "403",
+            "quota",
+            "rate",
+            "too many",
+            "temporarily unavailable",
+            "timed out",
+            "timeout",
+            "unavailable",
+            "reset by peer",
         ).any(message::contains)
     }
 
@@ -499,3 +645,4 @@ constructor(
         private const val LONG_COOLDOWN_MS = 8_000L
     }
 }
+

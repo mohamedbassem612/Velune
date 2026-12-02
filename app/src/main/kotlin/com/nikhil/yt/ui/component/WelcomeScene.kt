@@ -46,7 +46,8 @@ private val WhatsNewContent: Map<String, List<String>> = mapOf(
         "Desktop: Check for updates in Settings and open the GitHub release page"
     ),
     "1.4.17" to listOf(
-        "Test release - no changes from 1.4.16"
+        "Songs saved before a reinstall show up in your downloads again",
+        "One permission tap restores old songs: no more delete prompts"
     )
 )
 

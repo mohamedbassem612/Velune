@@ -475,12 +475,83 @@ class MainActivity : ComponentActivity() {
             val audioPermissionLauncher =
                 rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { isGranted ->
                     if (isGranted) {
-                        downloadUtil.restoreMp3Downloads()
+                        restoreMp3LibraryAndRequestWriteAccess()
                     }
                 }
             // Songs saved before a reinstall are not owned by the app: Android asks the user before deleting them
             val deleteMp3Launcher =
                 rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { }
+
+            // Request non-destructive write access in bulk so legacy MP3 tags can be restored.
+            var pendingMp3WriteTargets by remember {
+                mutableStateOf<List<com.nikhil.yt.playback.Mp3TagTarget>>(emptyList())
+            }
+            var pendingMp3WriteOffset by remember { mutableStateOf(0) }
+
+            val mp3WriteAccessLauncher =
+                rememberLauncherForActivityResult(
+                    ActivityResultContracts.StartIntentSenderForResult()
+                ) { result ->
+                    val targets = pendingMp3WriteTargets
+                    val offset = pendingMp3WriteOffset
+                    val chunk = targets.drop(offset).take(2_000)
+
+                    if (result.resultCode == RESULT_OK && chunk.isNotEmpty()) {
+                        downloadUtil.tagRestoredMp3Files(chunk)
+
+                        val nextOffset = offset + chunk.size
+                        if (nextOffset < targets.size) {
+                            launchMp3WriteRequest(targets, nextOffset)
+                        } else {
+                            pendingMp3WriteTargets = emptyList()
+                            pendingMp3WriteOffset = 0
+                        }
+                    } else {
+                        // A declined request must not modify any files.
+                        pendingMp3WriteTargets = emptyList()
+                        pendingMp3WriteOffset = 0
+                    }
+                }
+
+            fun launchMp3WriteRequest(
+                targets: List<com.nikhil.yt.playback.Mp3TagTarget>,
+                offset: Int
+            ) {
+                val chunk = targets.drop(offset).take(2_000)
+                if (chunk.isEmpty()) return
+
+                runCatching {
+                    val sender = MediaStore.createWriteRequest(
+                        contentResolver,
+                        chunk.map { it.uri }
+                    ).intentSender
+
+                    pendingMp3WriteTargets = targets
+                    pendingMp3WriteOffset = offset
+                    mp3WriteAccessLauncher.launch(
+                        IntentSenderRequest.Builder(sender).build()
+                    )
+                }.onFailure {
+                    pendingMp3WriteTargets = emptyList()
+                    pendingMp3WriteOffset = 0
+                    reportException(it)
+                }
+            }
+
+            fun restoreMp3LibraryAndRequestWriteAccess() {
+                downloadUtil.restoreMp3Downloads {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        lifecycleScope.launch(Dispatchers.IO) {
+                            val targets = downloadUtil.mp3FilesNeedingWriteGrant()
+                            withContext(Dispatchers.Main) {
+                                if (targets.isNotEmpty()) {
+                                    launchMp3WriteRequest(targets, 0)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             LaunchedEffect(Unit) {
                 downloadUtil.deleteConsentRequests.collect { uris ->
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -493,17 +564,27 @@ class MainActivity : ComponentActivity() {
             }
             val requestAudioPermissionOnce: () -> Unit = {
                 val permission = when {
-                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> Manifest.permission.READ_MEDIA_AUDIO
-                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> Manifest.permission.READ_EXTERNAL_STORAGE
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ->
+                        Manifest.permission.READ_MEDIA_AUDIO
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ->
+                        Manifest.permission.READ_EXTERNAL_STORAGE
                     else -> null
                 }
+
                 val state = getSharedPreferences("mp3_library_state", MODE_PRIVATE)
-                if (permission != null &&
-                    ContextCompat.checkSelfPermission(this@MainActivity, permission) != PackageManager.PERMISSION_GRANTED &&
-                    !state.getBoolean("audio_permission_asked", false)
-                ) {
+                val hasAudioPermission = permission == null ||
+                    ContextCompat.checkSelfPermission(
+                        this@MainActivity,
+                        permission
+                    ) == PackageManager.PERMISSION_GRANTED
+
+                if (hasAudioPermission) {
+                    restoreMp3LibraryAndRequestWriteAccess()
+                } else if (!state.getBoolean("audio_permission_asked", false)) {
                     state.edit().putBoolean("audio_permission_asked", true).apply()
-                    audioPermissionLauncher.launch(permission)
+                    if (permission != null) {
+                        audioPermissionLauncher.launch(permission)
+                    }
                 }
             }
 
