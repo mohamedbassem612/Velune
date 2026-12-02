@@ -36,11 +36,8 @@ import com.nikhil.yt.constants.LastSeenWhatsNewVersionKey
 import com.nikhil.yt.constants.WelcomeShownKey
 import com.nikhil.yt.utils.rememberPreference
 
-private val WhatsNewContent = mapOf(
-    "1.4.14" to listOf(
-        "Faster updates: Velune now downloads only what changed (incremental updates) when possible, instead of the full app"
-    )
-)
+// Add version-specific user-facing changes here when needed.
+private val WhatsNewContent: Map<String, List<String>> = emptyMap()
 
 @Composable
 fun WelcomeGate() {
@@ -59,9 +56,8 @@ fun WelcomeGate() {
     // Show the scene once for each app version.
     if (lastSeenVersion.value != currentVersion) {
         val isReturningUser = welcomeShown.value
-
         val whatsNewItems = WhatsNewContent[currentVersion]
-            ?: listOf("Explore the latest improvements and updates in Velune.")
+        val hasWhatsNew = whatsNewItems != null
 
         Dialog(
             onDismissRequest = {
@@ -89,13 +85,15 @@ fun WelcomeGate() {
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center
                     ) {
-                        Text(
-                            text = "♫",
-                            fontSize = 64.sp,
-                            color = MaterialTheme.colorScheme.primary
-                        )
+                        if (hasWhatsNew) {
+                            Text(
+                                text = "♫",
+                                fontSize = 64.sp,
+                                color = MaterialTheme.colorScheme.primary
+                            )
 
-                        Spacer(modifier = Modifier.height(16.dp))
+                            Spacer(modifier = Modifier.height(16.dp))
+                        }
 
                         Text(
                             text = if (isReturningUser) "Welcome back" else "Velune",
@@ -105,43 +103,54 @@ fun WelcomeGate() {
                             textAlign = TextAlign.Center
                         )
 
-                        Spacer(modifier = Modifier.height(12.dp))
+                        if (hasWhatsNew) {
+                            Spacer(modifier = Modifier.height(12.dp))
 
-                        Text(
-                            text = "Your music. Your experience.",
-                            fontSize = 20.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = Color.White,
-                            textAlign = TextAlign.Center
-                        )
+                            Text(
+                                text = "Your music. Your experience.",
+                                fontSize = 20.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White,
+                                textAlign = TextAlign.Center
+                            )
 
-                        Spacer(modifier = Modifier.height(12.dp))
+                            Spacer(modifier = Modifier.height(12.dp))
 
-                        Text(
-                            text = if (isReturningUser) {
-                                "Here's what's new in this update."
-                            } else {
-                                "Welcome to a better way to enjoy your music."
-                            },
-                            fontSize = 15.sp,
-                            color = Color(0xFFAAAAAA),
-                            textAlign = TextAlign.Center
-                        )
+                            Text(
+                                text = if (isReturningUser) {
+                                    "Here's what's new in this update."
+                                } else {
+                                    "Welcome to a better way to enjoy your music."
+                                },
+                                fontSize = 15.sp,
+                                color = Color(0xFFAAAAAA),
+                                textAlign = TextAlign.Center
+                            )
 
-                        Spacer(modifier = Modifier.height(28.dp))
+                            Spacer(modifier = Modifier.height(28.dp))
 
-                        Text(
-                            text = "What's new in $currentVersion",
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White,
-                            textAlign = TextAlign.Center
-                        )
+                            Text(
+                                text = "What's new in $currentVersion",
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                                textAlign = TextAlign.Center
+                            )
 
-                        Spacer(modifier = Modifier.height(16.dp))
+                            Spacer(modifier = Modifier.height(16.dp))
 
-                        whatsNewItems.forEach { item ->
-                            WelcomeFeature("•", item)
+                            whatsNewItems?.forEach { item ->
+                                WelcomeFeature("•", item)
+                            }
+                        } else {
+                            Spacer(modifier = Modifier.height(12.dp))
+
+                            Text(
+                                text = "You're on version $currentVersion.",
+                                fontSize = 15.sp,
+                                color = Color(0xFFAAAAAA),
+                                textAlign = TextAlign.Center
+                            )
                         }
 
                         Spacer(modifier = Modifier.height(32.dp))
