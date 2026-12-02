@@ -166,3 +166,208 @@ jobs:
           tag_name: ${{ github.ref_name }}
           body_path: ${{ env.RELEASE_NOTES_FILE }}
           files: dist/velune-tv-v${{ env.RELEASE_VERSION_NAME }}.apk
+
+      # Incremental (delta) updates. Runs after both full APKs are public, so a failure here never
+      # blocks the release. It does fail on a wrong signing certificate (base or target), so a bad
+      # patch cannot be published. Skipped when there is no previous release or the patch is not smaller.
+      - name: Build and attach incremental update patches
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          release_signer=38225cfacb43908efec53538ea7c8337aca40be341daf3617468d18185fd932b
+
+          warn() {
+            echo "::warning::$*"
+          }
+
+          # Select the newest published stable release older than this tag.
+          if ! releases_json="$(gh release list --limit 100 \
+              --json tagName,isDraft,isPrerelease 2>/dev/null)"; then
+            warn "Cannot retrieve previous releases; skipping incremental updates."
+            exit 0
+          fi
+
+          if ! PREV_TAG="$(jq -r --arg current "$GITHUB_REF_NAME" '
+            def version:
+              sub("^v"; "") | split(".") | map(tonumber);
+
+            ($current | version) as $current_version
+            | [
+                .[]
+                | select(
+                    .tagName != $current
+                    and .isDraft == false
+                    and .isPrerelease == false
+                    and (.tagName | test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))
+                    and ((.tagName | version) < $current_version)
+                  )
+              ]
+            | sort_by(.tagName | version)
+            | last
+            | .tagName // empty
+          ' <<< "$releases_json")"; then
+            warn "Cannot determine previous release; skipping incremental updates."
+            exit 0
+          fi
+
+          if [[ -z "$PREV_TAG" ]]; then
+            echo "No previous published stable release; skipping delta."
+            exit 0
+          fi
+
+          PREV="${PREV_TAG#v}"
+
+          mkdir -p base
+
+          # Return a normalized SHA-256 certificate fingerprint.
+          cert_of() {
+            local output digest
+
+            if ! output="$("$tools/apksigner" verify --print-certs "$1" 2>/dev/null)"; then
+              return 2
+            fi
+
+            digest="$(sed -n \
+              's/^Signer #[0-9]* certificate SHA-256 digest: //p' \
+              <<< "$output")"
+
+            if [[ ! "$digest" =~ ^[[:xdigit:]]{64}$ ]]; then
+              return 2
+            fi
+
+            printf '%s' "${digest,,}"
+          }
+
+          make_delta() {
+            local device="$1"
+            local package="$2"
+            local base_name="$3"
+            local target_apk="$4"
+            local out_name="$5"
+
+            local base_apk="base/$base_name"
+            local base_cert target_cert
+            local badging base_package base_code
+
+            if ! gh release download "$PREV_TAG" \
+                --pattern "$base_name" --dir base 2>/dev/null; then
+              warn "Previous $device APK unavailable in $PREV_TAG."
+              return 0
+            fi
+
+            if [[ ! -s "$base_apk" || ! -s "$target_apk" ]]; then
+              warn "$device base or target APK is missing."
+              return 0
+            fi
+
+            # An unreadable certificate is a generation problem, not
+            # proof that the signing certificate has changed.
+            if ! base_cert="$(cert_of "$base_apk")"; then
+              warn "Cannot read previous $device APK certificate."
+              return 0
+            fi
+
+            if ! target_cert="$(cert_of "$target_apk")"; then
+              warn "Cannot read target $device APK certificate."
+              return 0
+            fi
+
+            # This is the only condition that intentionally fails this step.
+            if [[ "$base_cert" != "$release_signer" ||
+                  "$target_cert" != "$release_signer" ]]; then
+              echo "::error::Signing certificate mismatch for $device delta."
+              return 42
+            fi
+
+            if ! badging="$("$tools/aapt" dump badging "$base_apk" 2>/dev/null)"; then
+              warn "Cannot inspect previous $device APK."
+              return 0
+            fi
+
+            base_package="$(sed -n \
+              "s/^package: name='\([^']*\)'.*/\1/p" <<< "$badging")"
+
+            base_code="$(sed -n \
+              "s/^package: .*versionCode='\([0-9][0-9]*\)'.*/\1/p" \
+              <<< "$badging")"
+
+            if [[ "$base_package" != "$package" ||
+                  ! "$base_code" =~ ^[0-9]+$ ]]; then
+              warn "Previous $device APK has unexpected package/version metadata."
+              return 0
+            fi
+
+            if (( base_code >= RELEASE_VERSION_CODE )); then
+              warn "Previous $device APK is not older than the target."
+              return 0
+            fi
+
+            local rc=0
+
+            python3 scripts/create_delta.py \
+              --base "$base_apk" \
+              --target "$target_apk" \
+              --patch "dist/$out_name.vld" \
+              --manifest "dist/$out_name.delta.json" \
+              --device "$device" \
+              --package "$package" \
+              --base-version-code "$base_code" \
+              --target-version-code "$RELEASE_VERSION_CODE" \
+              --cert-sha256 "$release_signer" \
+              --patch-url "https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/$out_name.vld" || rc=$?
+
+            if [[ "$rc" == "3" ]]; then
+              warn "$device delta is not sufficiently smaller than the full APK."
+              rm -f "dist/$out_name.vld" "dist/$out_name.delta.json"
+            elif [[ "$rc" != "0" ]]; then
+              warn "Delta generation failed for $device (exit $rc)."
+              rm -f "dist/$out_name.vld" "dist/$out_name.delta.json"
+            fi
+
+            return 0
+          }
+
+          if make_delta mobile com.nikhil.yt \
+              "velune-mobile-v${PREV}.apk" \
+              "dist/$APK_TAG.apk" \
+              "velune-mobile-v${RELEASE_VERSION_NAME}"; then
+            :
+          else
+            rc=$?
+            if [[ "$rc" == "42" ]]; then
+              exit 1
+            fi
+            warn "Mobile delta processing failed."
+          fi
+
+          if make_delta tv com.nikhil.yt.tv \
+              "velune-tv-v${PREV}.apk" \
+              "dist/velune-tv-v$RELEASE_VERSION_NAME.apk" \
+              "velune-tv-v${RELEASE_VERSION_NAME}"; then
+            :
+          else
+            rc=$?
+            if [[ "$rc" == "42" ]]; then
+              exit 1
+            fi
+            warn "TV delta processing failed."
+          fi
+
+          shopt -s nullglob
+          files=(dist/*.vld dist/*.delta.json)
+
+          if ((${#files[@]} > 0)); then
+            if ! gh release upload "$GITHUB_REF_NAME" "${files[@]}" --clobber; then
+              warn "Could not upload incremental assets. Full APK release remains available."
+            fi
+          else
+            echo "No incremental patches generated."
+          fi
+
+          exit 0

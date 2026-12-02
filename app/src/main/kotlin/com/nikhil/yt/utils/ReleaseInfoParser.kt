@@ -18,6 +18,15 @@ internal object ReleaseInfoParser {
                 )
             }
             val apk = UpdateAssetSelector.select(candidates, device, architecture)
+            val targetTv = device.equals("tv", ignoreCase = true)
+            val deltaManifest = candidates.firstOrNull { asset ->
+                val name = asset.name.lowercase()
+                val tokens = name.removeSuffix(".delta.json")
+                    .split(Regex("[^a-z0-9]+"))
+                name.endsWith(".delta.json") &&
+                    (("tv" in tokens || "androidtv" in tokens) == targetTv) &&
+                    ("mobile" in tokens || "tv" in tokens || "androidtv" in tokens)
+            }
             ReleaseInfo(
                 tagName = release.optString("tag_name", ""),
                 name = release.optString("name", ""),
@@ -26,6 +35,7 @@ internal object ReleaseInfoParser {
                 htmlUrl = release.optString("html_url", ""),
                 apkUrl = apk?.downloadUrl,
                 apkSizeBytes = apk?.sizeBytes,
+                deltaManifestUrl = deltaManifest?.downloadUrl,
             )
         }
     }

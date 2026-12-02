@@ -40,6 +40,7 @@ data class ReleaseInfo(
     val htmlUrl: String,
     val apkUrl: String? = null,
     val apkSizeBytes: Long? = null,
+    val deltaManifestUrl: String? = null,
 )
 
 private data class ReleasesNetworkResult(
@@ -76,7 +77,7 @@ object Updater {
         cachedEtag: String?,
     ): ReleasesNetworkResult {
         val response: HttpResponse =
-            client.get("https://api.github.com/repos/mohamedbassem612/Velune/releases?per_page=$perPage") {
+            client.get("https://api.github.com/repos/${BuildConfig.UPDATE_REPO}/releases?per_page=$perPage") {
                 headers {
                     append("Accept", "application/vnd.github+json")
                     append("User-Agent", "Velune")
