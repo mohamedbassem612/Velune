@@ -27,6 +27,8 @@ import com.nikhil.yt.R
 import com.nikhil.yt.utils.ApkInstaller
 import com.nikhil.yt.utils.ReleaseInfo
 import com.nikhil.yt.utils.InvalidUpdatePackageException
+import com.nikhil.yt.utils.DeltaUpdater
+import com.nikhil.yt.BuildConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -43,6 +45,10 @@ fun UpdateAvailableDialog(
     var error by remember(release.tagName) { mutableStateOf<String?>(null) }
     var readyFile by remember(release.apkUrl) {
         mutableStateOf(release.apkUrl?.let { ApkInstaller.downloaded(context, it) })
+    }
+    var patchSize by remember(release.tagName) { mutableStateOf<Long?>(null) }
+    LaunchedEffect(release.deltaManifestUrl) {
+        patchSize = DeltaUpdater.peekPatchSize(context, release.deltaManifestUrl)
     }
     val downloading = downloadJob != null
     val version = release.tagName.removePrefix("v")
@@ -92,6 +98,11 @@ fun UpdateAvailableDialog(
                     Spacer(Modifier.height(8.dp))
                     Text(stringResource(R.string.update_dialog_size, sizeLabel),
                         style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
+                    patchSize?.let {
+                        Spacer(Modifier.height(4.dp))
+                        Text("Delta download: ${Formatter.formatShortFileSize(context, it)} (instead of the full APK)",
+                            style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
+                    }
                     if (downloading) {
                         Spacer(Modifier.height(16.dp))
                         if (progress < 0) {
@@ -178,7 +189,17 @@ fun UpdateAvailableDialog(
                         progress = -1
                         downloadJob = scope.launch {
                             try {
-                                val file = ApkInstaller.download(context, apkUrl) { progress = it }
+                                val delta = DeltaUpdater.tryUpdate(
+                                    context = context,
+                                    manifestUrl = release.deltaManifestUrl,
+                                    expectedDevice = BuildConfig.FLAVOR_device,
+                                    onProgress = { progress = it },
+                                )
+                                val file = if (delta != null) {
+                                    delta.apk
+                                } else {
+                                    ApkInstaller.download(context, apkUrl) { progress = it }
+                                }
                                 readyFile = file
                                 // Keep the completed package and let the user install when ready.
                             } catch (e: CancellationException) {

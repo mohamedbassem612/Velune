@@ -166,3 +166,62 @@ jobs:
           tag_name: ${{ github.ref_name }}
           body_path: ${{ env.RELEASE_NOTES_FILE }}
           files: dist/velune-tv-v${{ env.RELEASE_VERSION_NAME }}.apk
+
+      # Incremental (delta) updates. Runs after both full APKs are public, so a failure here never
+      # blocks the release. It does fail on a wrong signing certificate (base or target), so a bad
+      # patch cannot be published. Skipped when there is no previous release or the patch is not smaller.
+      - name: Build and attach incremental update patches
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          release_signer=38225cfacb43908efec53538ea7c8337aca40be341daf3617468d18185fd932b
+          PREV_TAG="$(git tag --list 'v[0-9]*' --sort=-version:refname | grep -v -x "$GITHUB_REF_NAME" | head -n 1 || true)"
+          if [[ -z "$PREV_TAG" ]]; then echo "No previous release tag, skipping delta."; exit 0; fi
+          PREV="${PREV_TAG#v}"
+          mkdir -p base
+          cert_of() {
+            "$tools/apksigner" verify --print-certs "$1" |
+              sed -n 's/^Signer #[0-9]* certificate SHA-256 digest: //p'
+          }
+          make_delta() {
+            local device="$1" package="$2" base_name="$3" target_apk="$4" out_name="$5"
+            if ! gh release download "$PREV_TAG" --pattern "$base_name" --dir base 2>/dev/null; then
+              echo "::warning::No $base_name in $PREV_TAG, skipping $device delta."
+              return 0
+            fi
+            local base_apk="base/$base_name"
+            local base_cert target_cert
+            base_cert="$(cert_of "$base_apk")"
+            target_cert="$(cert_of "$target_apk")"
+            if [[ "$base_cert" != "$release_signer" || "$target_cert" != "$release_signer" ]]; then
+              echo "::error::Signing certificate mismatch for $device delta (base=$base_cert target=$target_cert)"
+              exit 1
+            fi
+            local base_code
+            base_code="$("$tools/aapt" dump badging "$base_apk" | sed -n "s/^package: .*versionCode='\([0-9]*\)'.*/\1/p")"
+            local rc=0
+            python3 scripts/create_delta.py \
+              --base "$base_apk" --target "$target_apk" \
+              --patch "dist/$out_name.vld" --manifest "dist/$out_name.delta.json" \
+              --device "$device" --package "$package" \
+              --base-version-code "$base_code" --target-version-code "$RELEASE_VERSION_CODE" \
+              --cert-sha256 "$release_signer" \
+              --patch-url "https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/$out_name.vld" || rc=$?
+            if [[ "$rc" == "3" ]]; then
+              echo "::warning::$device delta is not smaller than the full APK, skipping."
+              rm -f "dist/$out_name.vld" "dist/$out_name.delta.json"
+            elif [[ "$rc" != "0" ]]; then
+              echo "::error::create_delta failed for $device (exit $rc)"
+              exit 1
+            fi
+          }
+          make_delta mobile com.nikhil.yt "velune-mobile-v${PREV}.apk" "dist/$APK_TAG.apk" "velune-mobile-v${RELEASE_VERSION_NAME}"
+          make_delta tv com.nikhil.yt.tv "velune-tv-v${PREV}.apk" "dist/velune-tv-v$RELEASE_VERSION_NAME.apk" "velune-tv-v${RELEASE_VERSION_NAME}"
+          ls -l dist
+          files=(dist/*.vld dist/*.delta.json)
+          if compgen -G "dist/*.vld" > /dev/null; then gh release upload "$GITHUB_REF_NAME" "${files[@]}" --clobber; fi
