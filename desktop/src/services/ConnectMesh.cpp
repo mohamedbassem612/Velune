@@ -1,6 +1,7 @@
 #include "ConnectMesh.h"
 #include "ConnectClient.h"
 #include <QDateTime>
+#include <QDebug>
 #include <QJsonDocument>
 #include <QSysInfo>
 namespace velune {
@@ -94,13 +95,16 @@ void ConnectMesh::open(QJsonObject endpoint) {
         bool valid = QString::fromLatin1(ConnectClient::fingerprint(cert)) == peer &&
                      cert.effectiveDate() <= now && cert.expiryDate() > now &&
                      ConnectClient::localAddress(socket->peerAddress());
-        for (const auto &error : errors)
-            if (error.error() != QSslError::SelfSignedCertificate && error.error() != QSslError::HostNameMismatch)
-                valid = false;
-        if (valid)
+        // Trust comes from the pinned public key; backend-specific chain errors are only logged.
+        if (valid) {
             socket->ignoreSslErrors(errors);
-        else
+        } else {
+            qWarning() << "Connect mesh TLS identity check failed for" << peer << "address"
+                       << socket->peerAddress().toString();
+            for (const auto &error : errors)
+                qWarning() << "Connect mesh TLS error:" << int(error.error()) << error.errorString();
             close(peer);
+        }
     });
     connect(socket, &QSslSocket::encrypted, this, [this, peer, socket] {
         if (QString::fromLatin1(ConnectClient::fingerprint(socket->peerCertificate())) != peer ||

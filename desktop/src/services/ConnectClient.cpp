@@ -5,6 +5,7 @@
 #include "ConnectSession.h"
 #include <QCryptographicHash>
 #include <QDateTime>
+#include <QDebug>
 #include <QDir>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -385,13 +386,17 @@ void ConnectClient::open() {
         auto now = QDateTime::currentDateTimeUtc();
         bool valid = QString::fromLatin1(fingerprint(cert)) == expected && cert.effectiveDate() <= now &&
                      cert.expiryDate() > now && localAddress(socket->peerAddress());
-        for (const auto &e : errors)
-            if (e.error() != QSslError::SelfSignedCertificate && e.error() != QSslError::HostNameMismatch)
-                valid = false;
-        if (valid)
+        // The pinned public key is the trust anchor. Chain error codes differ between TLS backends
+        // (Schannel on Windows, OpenSSL elsewhere), so they are logged but do not decide the result.
+        if (valid) {
             socket->ignoreSslErrors(errors);
-        else
+        } else {
+            qWarning() << "Connect TLS identity check failed: expected" << expected << "got"
+                       << QString::fromLatin1(fingerprint(cert)) << "address" << socket->peerAddress().toString();
+            for (const auto &e : errors)
+                qWarning() << "Connect TLS error:" << int(e.error()) << e.errorString();
             fail("The device TLS identity did not match discovery.");
+        }
     });
     connect(socket, &QSslSocket::encrypted, this, [this] {
         if (QString::fromLatin1(fingerprint(socket->peerCertificate())) != expected ||

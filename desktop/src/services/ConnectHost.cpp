@@ -2,6 +2,7 @@
 #include "ConnectClient.h"
 #include "ConnectSession.h"
 #include <QDateTime>
+#include <QDebug>
 #include <QJsonDocument>
 #include <QSaveFile>
 #include <QSysInfo>
@@ -153,13 +154,16 @@ void ConnectHost::accept(qintptr descriptor) {
         const auto now = QDateTime::currentDateTimeUtc();
         bool valid = !cert.isNull() && cert.effectiveDate() <= now && cert.expiryDate() > now &&
                      ConnectClient::localAddress(p->socket.peerAddress());
-        for (const auto &e : errors)
-            if (e.error() != QSslError::SelfSignedCertificate)
-                valid = false;
-        if (valid)
+        // Incoming peers were never pinned here: the identity message must match the certificate key
+        // after the handshake. Backend-specific chain errors (Schannel vs OpenSSL) are only logged.
+        if (valid) {
             p->socket.ignoreSslErrors(errors);
-        else
+        } else {
+            qWarning() << "Connect host TLS check failed, address" << p->socket.peerAddress().toString();
+            for (const auto &e : errors)
+                qWarning() << "Connect host TLS error:" << int(e.error()) << e.errorString();
             lost(p);
+        }
     });
     connect(&p->socket, &QSslSocket::encrypted, this, [this, p] {
         const auto cert = p->socket.peerCertificate();
