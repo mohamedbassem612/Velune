@@ -86,6 +86,7 @@ private:
     int m_progress = 0;
 
     QString m_latestVersion;
+    QString m_latestTag;
     QString m_status = QStringLiteral("Not checked yet");
 
     QUrl m_manifestUrl;
@@ -105,3 +106,4 @@ private:
 };
 
 } // namespace velune
+
