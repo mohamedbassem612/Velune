@@ -1,8 +1,10 @@
+
 name: Velune Desktop packages
 
 on:
   push:
     branches: [main]
+    tags: ['desktop-v*']
     paths: ['desktop/**', '.github/workflows/desktop-packages.yml']
   workflow_dispatch:
     inputs:
@@ -25,12 +27,26 @@ jobs:
         shell: bash
         env:
           RELEASE_TAG: ${{ inputs.release_tag }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          version="${RELEASE_TAG#v}"
-          if [[ -n "$RELEASE_TAG" && ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "Invalid release tag: $RELEASE_TAG"
-            exit 1
+          set -euo pipefail
+
+          version=""
+          if [[ -n "$RELEASE_TAG" ]]; then
+            if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "Invalid release tag: $RELEASE_TAG"
+              exit 1
+            fi
+            version="${RELEASE_TAG#v}"
+          elif [[ "$EVENT_NAME" == "push" && "$REF_NAME" == desktop-v* ]]; then
+            if [[ ! "$REF_NAME" =~ ^desktop-v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "Invalid desktop release tag: $REF_NAME"
+              exit 1
+            fi
+            version="${REF_NAME#desktop-v}"
           fi
+
           echo "VELUNE_RELEASE_VERSION=$version" >> "$GITHUB_ENV"
 
       - name: Install build and runtime dependencies
@@ -84,11 +100,23 @@ jobs:
         shell: pwsh
         env:
           RELEASE_TAG: ${{ inputs.release_tag }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          $version = $env:RELEASE_TAG -replace '^v', ''
-          if ($env:RELEASE_TAG -and $version -notmatch '^\d+\.\d+\.\d+$') {
-            throw "Invalid release tag: $env:RELEASE_TAG"
+          $version = ''
+          if ($env:RELEASE_TAG) {
+            $version = $env:RELEASE_TAG -replace '^v', ''
+            if ($version -notmatch '^\d+\.\d+\.\d+$') {
+              throw "Invalid release tag: $env:RELEASE_TAG"
+            }
           }
+          elseif ($env:EVENT_NAME -eq 'push' -and $env:REF_NAME -like 'desktop-v*') {
+            if ($env:REF_NAME -notmatch '^desktop-v\d+\.\d+\.\d+$') {
+              throw "Invalid desktop release tag: $env:REF_NAME"
+            }
+            $version = $env:REF_NAME -replace '^desktop-v', ''
+          }
+
           "VELUNE_RELEASE_VERSION=$version" >> $env:GITHUB_ENV
 
       - uses: jurplel/install-qt-action@v4
@@ -148,7 +176,12 @@ jobs:
           if-no-files-found: error
 
   release:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.release_tag != ''
+    if: >-
+      (github.event_name == 'workflow_dispatch' &&
+       github.ref == 'refs/heads/main' &&
+       inputs.release_tag != '') ||
+      (github.event_name == 'push' &&
+       startsWith(github.ref, 'refs/tags/desktop-v'))
     needs: [linux, windows]
     runs-on: ubuntu-24.04
     permissions:
@@ -165,33 +198,76 @@ jobs:
           path: dist
           merge-multiple: true
 
-      - name: Validate release and locate previous release
+      - name: Validate release and locate previous desktop release
         id: previous
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ inputs.release_tag }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+          REF_NAME: ${{ github.ref_name }}
         shell: bash
         run: |
           set -euo pipefail
-          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
 
-          target=$(git rev-parse --verify "refs/tags/$RELEASE_TAG^{commit}")
-          git diff --exit-code "$target" HEAD -- desktop/CMakeLists.txt desktop/src desktop/native desktop/qml desktop/assets
+          if [[ "$EVENT_NAME" == "push" ]]; then
+            RELEASE_TAG="$REF_NAME"
+            TAG_MODE=true
+            if [[ ! "$RELEASE_TAG" =~ ^desktop-v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "Invalid desktop release tag: $RELEASE_TAG"
+              exit 1
+            fi
+            version="${RELEASE_TAG#desktop-v}"
+          else
+            RELEASE_TAG="$INPUT_RELEASE_TAG"
+            TAG_MODE=false
+            if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "Invalid release tag: $RELEASE_TAG"
+              exit 1
+            fi
+            version="${RELEASE_TAG#v}"
 
-          gh release view "$RELEASE_TAG" --json isDraft --jq '.isDraft' | grep -Fx false
+            target=$(git rev-parse --verify "refs/tags/$RELEASE_TAG^{commit}")
+            git diff --exit-code "$target" HEAD -- desktop/CMakeLists.txt desktop/src desktop/native desktop/qml desktop/assets
 
-          previous_tag="$(
-            gh release list --limit 100 \
-              --json tagName,isDraft,isPrerelease,publishedAt \
-              --jq "[.[] | select(.isDraft == false and .isPrerelease == false and .tagName != \"$RELEASE_TAG\")] | sort_by(.publishedAt) | last | .tagName // empty"
-          )"
+            gh release view "$RELEASE_TAG" --json isDraft --jq '.isDraft' | grep -Fx false
+          fi
+
+          echo "release_tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+          echo "tag_mode=$TAG_MODE" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+          if [[ "$TAG_MODE" == true ]]; then
+            previous_tag="$(
+              gh release list --limit 100 \
+                --json tagName,isDraft,isPrerelease,publishedAt \
+                --jq '[.[] | select(.isDraft == false and .isPrerelease == false and (.tagName | startswith("desktop-v")))] | sort_by(.publishedAt) | last | .tagName // empty'
+            )"
+
+            if [[ -z "$previous_tag" ]]; then
+              if gh release view v1.4.17 >/dev/null 2>&1; then
+                previous_tag="v1.4.17"
+                echo "No previous desktop-v release found; using v1.4.17 as the delta base."
+              else
+                echo "No previous desktop release or v1.4.17 fallback release found."
+              fi
+            else
+              echo "Previous desktop release: $previous_tag"
+            fi
+          else
+            previous_tag="$(
+              gh release list --limit 100 \
+                --json tagName,isDraft,isPrerelease,publishedAt \
+                --jq "[.[] | select(.isDraft == false and .isPrerelease == false and .tagName != \"$RELEASE_TAG\")] | sort_by(.publishedAt) | last | .tagName // empty"
+            )"
+
+            if [[ -n "$previous_tag" ]]; then
+              echo "Previous published release: $previous_tag"
+            else
+              echo "No previous published release found. This release will publish manifests without delta packages."
+            fi
+          fi
 
           echo "tag=$previous_tag" >> "$GITHUB_OUTPUT"
-          if [[ -n "$previous_tag" ]]; then
-            echo "Previous published release: $previous_tag"
-          else
-            echo "No previous published release found. This release will publish manifests without delta packages."
-          fi
 
       - name: Extract platform packages
         shell: bash
@@ -228,16 +304,15 @@ jobs:
 
       - name: Generate update manifests and delta ZIPs
         env:
-          RELEASE_TAG: ${{ inputs.release_tag }}
+          VERSION: ${{ steps.previous.outputs.version }}
           PREVIOUS_TAG: ${{ steps.previous.outputs.tag }}
         shell: bash
         run: |
           set -euo pipefail
-          version="${RELEASE_TAG#v}"
 
           linux_args=(
             --package "$RUNNER_TEMP/packages/linux/Velune-Desktop"
-            --version "$version"
+            --version "$VERSION"
             --platform linux-x86_64
             --manifest "dist/Velune-Desktop-linux-x86_64-manifest.json"
             --delta "dist/Velune-Desktop-linux-x86_64-delta.zip"
@@ -247,7 +322,7 @@ jobs:
 
           windows_args=(
             --package "$RUNNER_TEMP/packages/windows/Velune-Desktop"
-            --version "$version"
+            --version "$VERSION"
             --platform windows-x64
             --manifest "dist/Velune-Desktop-windows-x64-manifest.json"
             --delta "dist/Velune-Desktop-windows-x64-delta.zip"
@@ -266,10 +341,31 @@ jobs:
           python3 desktop/scripts/make_manifest.py "${linux_args[@]}"
           python3 desktop/scripts/make_manifest.py "${windows_args[@]}"
 
-      - name: Attach packages and update assets to the existing release
+      - name: Create desktop release
+        if: steps.previous.outputs.tag_mode == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ inputs.release_tag }}
+          RELEASE_TAG: ${{ steps.previous.outputs.release_tag }}
+          VERSION: ${{ steps.previous.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          notes="docs/release-notes/v$VERSION.md"
+          if [[ -f "$notes" ]]; then
+            gh release create "$RELEASE_TAG" \
+              --title "Velune Desktop v$VERSION" \
+              --notes-file "$notes"
+          else
+            gh release create "$RELEASE_TAG" \
+              --title "Velune Desktop v$VERSION" \
+              --notes "Velune Desktop v$VERSION"
+          fi
+
+      - name: Attach packages and update assets to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.previous.outputs.release_tag }}
         shell: bash
         run: |
           set -euo pipefail
