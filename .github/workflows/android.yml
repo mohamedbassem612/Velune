@@ -59,7 +59,55 @@ permissions:
   contents: write
 
 jobs:
+  release_channel:
+    runs-on: ubuntu-latest
+    outputs:
+      desktop_only: ${{ steps.check.outputs.desktop_only }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Check whether this is a desktop-only release
+        id: check
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          echo "desktop_only=false" >> "$GITHUB_OUTPUT"
+
+          if [[ "$GITHUB_REF" != refs/tags/v* ]]; then
+            echo "Not a version-tag release; Android workflow remains enabled."
+            exit 0
+          fi
+
+          if [[ ! "$GITHUB_REF_NAME" =~ ^(velune-testing-)?v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+            echo "Tag does not match the Android release version format; leaving normal validation to the build job."
+            exit 0
+          fi
+
+          VERSION="${BASH_REMATCH[2]}"
+          RELEASE_NOTES_FILE="docs/release-notes/v${VERSION}.md"
+
+          if [[ ! -f "$RELEASE_NOTES_FILE" ]]; then
+            echo "Release notes file not found: $RELEASE_NOTES_FILE"
+            echo "The Android build job will perform its existing missing-notes validation."
+            exit 0
+          fi
+
+          FIRST_NON_EMPTY_LINE="$(awk 'NF { print; exit }' "$RELEASE_NOTES_FILE")"
+
+          if [[ "$FIRST_NON_EMPTY_LINE" == "[desktop-only]"* ]]; then
+            echo "desktop_only=true" >> "$GITHUB_OUTPUT"
+            echo "Desktop-only release detected. Android and TV build/publish will be skipped."
+          else
+            echo "Normal Android release detected."
+          fi
+
   build:
+    needs: release_channel
+    if: needs.release_channel.outputs.desktop_only != 'true'
     runs-on: ubuntu-latest
 
     steps:
@@ -417,3 +465,4 @@ jobs:
           fi
 
           exit 0
+
