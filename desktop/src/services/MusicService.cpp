@@ -1196,8 +1196,11 @@ void MusicService::volume(int value) {
                          {"operation", "set"},
                          {"value", min + qRound(value * (max - min) / 100.0)}});
     } else {
-        engine->setVolume(qBound(0, value, 100) / 100.f);
-        current["deviceVolume"] = QJsonObject{{"level", value}, {"min", 0}, {"max", 100}};
+        const int level = qBound(0, value, 100);
+        if (qRound(engine->volume() * 100) == level && current["deviceVolume"].toObject()["level"].toInt(-1) == level)
+            return;
+        engine->setVolume(level / 100.f);
+        current["deviceVolume"] = QJsonObject{{"level", level}, {"min", 0}, {"max", 100}};
         emit playbackChanged(current);
     }
 }

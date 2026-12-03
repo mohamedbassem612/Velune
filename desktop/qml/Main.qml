@@ -1464,12 +1464,84 @@ ApplicationWindow {
                         id: volume
                         enabled: !root.st.hasTarget || (root.pb.deviceVolume || {}).remoteControllable !== false
                         Layout.fillWidth: true
+                        implicitHeight: 28
                         from: 0
                         to: 100
-                        value: (root.pb.deviceVolume || {}).level === undefined ? 75 : root.pb.deviceVolume.level
-                        onMoved: backend.action("volume", {
-                                "value": Math.round(value)
+                        property bool sendPending: false
+                        property int lastSent: -1
+                        // The backend echoes every volume change back as a full playback
+                        // state. While the user is interacting, the handle follows the
+                        // pointer locally and only follows the backend value afterwards.
+                        Binding on value {
+                            when: !volumeArea.pressed && !volumeSend.running && !volumeSettle.running
+                            value: (root.pb.deviceVolume || {}).level === undefined ? 75 : root.pb.deviceVolume.level
+                            restoreMode: Binding.RestoreNone
+                        }
+                        function send() {
+                            const level = Math.round(value)
+                            if (level === lastSent)
+                                return
+                            lastSent = level
+                            backend.action("volume", {
+                                "value": level
                             })
+                        }
+                        // Keyboard and wheel input still arrive through the Slider itself.
+                        onMoved: send()
+                        // Pointer input: jump straight to the clicked position, then follow the drag.
+                        // Updates are limited to ~20 per second so the backend is not flooded.
+                        Timer {
+                            id: volumeSend
+                            interval: 50
+                            onTriggered: {
+                                if (volume.sendPending) {
+                                    volume.sendPending = false
+                                    volume.send()
+                                    volumeSend.start()
+                                }
+                            }
+                        }
+                        Timer {
+                            id: volumeSettle
+                            interval: 400
+                        }
+                        MouseArea {
+                            id: volumeArea
+                            anchors.fill: parent
+                            enabled: volume.enabled
+                            preventStealing: true
+                            cursorShape: Qt.PointingHandCursor
+                            function setFromPointer(x) {
+                                const handleWidth = volume.handle ? volume.handle.width : 0
+                                const travel = Math.max(1, volume.availableWidth - handleWidth)
+                                const fraction = Math.max(0, Math.min(1, (x - volume.leftPadding - handleWidth / 2) / travel))
+                                volume.value = volume.from + fraction * (volume.to - volume.from)
+                                if (volumeSend.running)
+                                    volume.sendPending = true
+                                else {
+                                    volume.send()
+                                    volumeSend.start()
+                                }
+                            }
+                            onPressed: mouse => {
+                                // The level may have changed elsewhere (mute button, remote device).
+                                volume.lastSent = -1
+                                setFromPointer(mouse.x)
+                            }
+                            onPositionChanged: mouse => {
+                                if (pressed)
+                                    setFromPointer(mouse.x)
+                            }
+                            onReleased: {
+                                volume.sendPending = false
+                                volume.send()
+                                volumeSettle.restart()
+                            }
+                            onCanceled: {
+                                volume.sendPending = false
+                                volumeSettle.restart()
+                            }
+                        }
                     }
                 }
             }
