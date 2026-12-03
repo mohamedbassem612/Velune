@@ -1,3 +1,4 @@
+
 cmake_minimum_required(VERSION 3.21)
 project(VeluneDesktop VERSION 0.3.0 LANGUAGES CXX)
 
@@ -13,6 +14,9 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
 
 find_package(Qt6 6.4 REQUIRED COMPONENTS Core Gui Network Qml Quick QuickControls2 WebEngineQuick)
+if(WIN32)
+    find_package(Qt6 6.4 REQUIRED COMPONENTS Widgets)
+endif()
 find_package(OpenSSL REQUIRED)
 find_package(Qt6Keychain REQUIRED)
 
@@ -87,12 +91,21 @@ if(WIN32)
     )
 endif()
 
-# Separate process: the GUI starts this after it exits. Keep it a console
-# executable so failures can be diagnosed in CI and updater logs.
+# Separate process: the GUI starts this after it exits.
+# On Windows it displays a small Qt Widgets progress window while applying
+# the update. On Linux it remains a Qt Core helper without a Widgets dependency.
 add_executable(velune-updater-helper
     src/UpdaterHelper.cpp
 )
 target_link_libraries(velune-updater-helper PRIVATE Qt6::Core)
+
+if(WIN32)
+    target_link_libraries(velune-updater-helper PRIVATE Qt6::Widgets)
+    target_compile_definitions(velune-updater-helper PRIVATE
+        WINVER=0x0A00
+        _WIN32_WINNT=0x0A00
+    )
+endif()
 
 qt_add_qml_module(velune
     URI Velune
@@ -145,9 +158,17 @@ qt_add_resources(velune assets
         assets/icons/more.svg
 )
 
-# GUI applications must not open a console window on Windows.
-# Do not apply this property to velune-updater-helper.
-set_target_properties(velune velune-login PROPERTIES WIN32_EXECUTABLE ON)
+# GUI applications must not open a console window.
+if(WIN32)
+    set_target_properties(
+        velune
+        velune-login
+        velune-updater-helper
+        PROPERTIES WIN32_EXECUTABLE ON
+    )
+else()
+    set_target_properties(velune velune-login PROPERTIES WIN32_EXECUTABLE ON)
+endif()
 
 install(TARGETS
     velune
@@ -196,3 +217,4 @@ if(VELUNE_DOWNLOAD_TESTS)
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_CONTROLS_STYLE=Basic"
     )
 endif()
+
