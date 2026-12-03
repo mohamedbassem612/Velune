@@ -1,0 +1,5 @@
+#include <windows.h>
+
+// Embed the Velune application icon into the Windows executable.
+// The path is relative to this resource script.
+IDI_ICON1 ICON "../assets/velune.ico"
