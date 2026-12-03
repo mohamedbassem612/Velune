@@ -1,3 +1,4 @@
+
 #include "DesktopUpdater.h"
 
 #include <QCoreApplication>
@@ -17,6 +18,7 @@
 #include <QTimer>
 #include <QUrlQuery>
 #include <QVersionNumber>
+#include <QRegularExpression>
 
 namespace velune {
 
@@ -33,12 +35,12 @@ QString helperExecutableName()
 #endif
 }
 
-QUrl releaseDownloadUrl(const QString &version, const QString &assetName)
+QUrl releaseDownloadUrl(const QString &tag, const QString &assetName)
 {
-    const QString tag = QStringLiteral("v") + version;
     return QUrl(QStringLiteral(
         "https://github.com/mohamedbassem612/Velune/releases/download/%1/%2")
-                    .arg(tag, assetName));
+                    .arg(QString::fromLatin1(QUrl::toPercentEncoding(tag)),
+                         QString::fromLatin1(QUrl::toPercentEncoding(assetName))));
 }
 
 bool isValidHttpsUrl(const QUrl &url)
@@ -57,6 +59,53 @@ QString currentVersion()
 #else
     return {};
 #endif
+}
+
+bool extractReleaseVersion(const QString &tag, QString *version)
+{
+    QString extracted;
+
+    if (tag.startsWith(QStringLiteral("desktop-v"))) {
+        extracted = tag.mid(QStringLiteral("desktop-v").size());
+    } else if (tag.startsWith(QLatin1Char('v'))) {
+        extracted = tag.mid(1);
+    } else {
+        return false;
+    }
+
+    static const QRegularExpression versionPattern(
+        QStringLiteral("^[0-9]+\\.[0-9]+\\.[0-9]+$"));
+
+    if (!versionPattern.match(extracted).hasMatch())
+        return false;
+
+    const QVersionNumber parsed = QVersionNumber::fromString(extracted);
+
+    if (parsed.isNull() || parsed.segmentCount() != 3)
+        return false;
+
+    if (version)
+        *version = extracted;
+
+    return true;
+}
+
+bool releaseHasAsset(const QJsonObject &release, const QString &assetName)
+{
+    const QJsonArray assets =
+        release.value(QStringLiteral("assets")).toArray();
+
+    for (const QJsonValue &value : assets) {
+        if (!value.isObject())
+            continue;
+
+        if (value.toObject().value(QStringLiteral("name")).toString() ==
+            assetName) {
+            return true;
+        }
+    }
+
+    return false;
 }
 
 } // namespace
@@ -85,7 +134,7 @@ DesktopUpdater::~DesktopUpdater()
 QString DesktopUpdater::releaseApiUrl()
 {
     return QStringLiteral(
-        "https://api.github.com/repos/mohamedbassem612/Velune/releases/latest");
+        "https://api.github.com/repos/mohamedbassem612/Velune/releases?per_page=100");
 }
 
 QString DesktopUpdater::releasePageUrl()
@@ -98,7 +147,9 @@ QString DesktopUpdater::normalizedVersion(QString version)
 {
     version = version.trimmed();
 
-    if (version.startsWith(QLatin1Char('v'), Qt::CaseInsensitive))
+    if (version.startsWith(QStringLiteral("desktop-v")))
+        version.remove(0, QStringLiteral("desktop-v").size());
+    else if (version.startsWith(QLatin1Char('v'), Qt::CaseInsensitive))
         version.remove(0, 1);
 
     return version;
@@ -194,6 +245,7 @@ void DesktopUpdater::checkForUpdates()
     m_downloading = false;
     m_progress = 0;
     m_latestVersion.clear();
+    m_latestTag.clear();
     setStatus(QStringLiteral(
         "Development build — release updates are disabled."));
     emit changed();
@@ -221,6 +273,7 @@ void DesktopUpdater::checkForUpdates()
 
     m_updateAvailable = false;
     m_latestVersion.clear();
+    m_latestTag.clear();
     m_manifestData.clear();
     m_manifestPath.clear();
     m_archivePath.clear();
@@ -277,7 +330,7 @@ void DesktopUpdater::handleReleaseReply(QNetworkReply *reply)
         QJsonDocument::fromJson(body, &parseError);
 
     if (parseError.error != QJsonParseError::NoError ||
-        !document.isObject()) {
+        !document.isArray()) {
         m_updateAvailable = false;
         setChecking(false);
         setStatus(QStringLiteral(
@@ -285,31 +338,71 @@ void DesktopUpdater::handleReleaseReply(QNetworkReply *reply)
         return;
     }
 
-    const QJsonObject release = document.object();
+    const QString expectedManifest = manifestAssetName();
 
-    if (release.value(QStringLiteral("draft")).toBool() ||
-        release.value(QStringLiteral("prerelease")).toBool()) {
+    if (expectedManifest.isEmpty()) {
         m_updateAvailable = false;
         setChecking(false);
         setStatus(QStringLiteral(
-            "The latest release is not a published stable release."));
+            "Automatic updates are not supported on this platform."));
         return;
     }
 
-    const QString tag =
-        release.value(QStringLiteral("tag_name")).toString();
-    const QString latest = normalizedVersion(tag);
-    const QString current = normalizedVersion(currentVersion());
+    QJsonObject selectedRelease;
+    QString selectedTag;
+    QString selectedVersion;
 
-    if (latest.isEmpty() || current.isEmpty()) {
+    // GitHub returns releases in descending creation order. Select the
+    // first published stable release that contains this platform's manifest.
+    const QJsonArray releases = document.array();
+
+    for (const QJsonValue &value : releases) {
+        if (!value.isObject())
+            continue;
+
+        const QJsonObject release = value.toObject();
+
+        if (release.value(QStringLiteral("draft")).toBool() ||
+            release.value(QStringLiteral("prerelease")).toBool()) {
+            continue;
+        }
+
+        const QString tag =
+            release.value(QStringLiteral("tag_name")).toString().trimmed();
+
+        QString version;
+
+        if (!extractReleaseVersion(tag, &version))
+            continue;
+
+        if (!releaseHasAsset(release, expectedManifest))
+            continue;
+
+        selectedRelease = release;
+        selectedTag = tag;
+        selectedVersion = version;
+        break;
+    }
+
+    if (selectedTag.isEmpty()) {
         m_updateAvailable = false;
         setChecking(false);
-        setStatus(QStringLiteral("The release version is invalid."));
+        setStatus(QStringLiteral(
+            "No published stable desktop release with the required manifest was found."));
+        return;
+    }
+
+    const QString current = normalizedVersion(currentVersion());
+
+    if (current.isEmpty()) {
+        m_updateAvailable = false;
+        setChecking(false);
+        setStatus(QStringLiteral("The current application version is invalid."));
         return;
     }
 
     const QVersionNumber latestNumber =
-        QVersionNumber::fromString(latest);
+        QVersionNumber::fromString(selectedVersion);
     const QVersionNumber currentNumber =
         QVersionNumber::fromString(current);
 
@@ -321,7 +414,9 @@ void DesktopUpdater::handleReleaseReply(QNetworkReply *reply)
         return;
     }
 
-    m_latestVersion = latest;
+    m_latestTag = selectedTag;
+    m_latestVersion = selectedVersion;
+
     m_updateAvailable =
         QVersionNumber::compare(latestNumber, currentNumber) > 0;
 
@@ -332,40 +427,21 @@ void DesktopUpdater::handleReleaseReply(QNetworkReply *reply)
         return;
     }
 
-    const QString expectedManifest = manifestAssetName();
     const QString expectedFullPackage = fullPackageAssetName();
 
-    bool hasManifest = false;
-    bool hasFullPackage = false;
-
-    const QJsonArray assets =
-        release.value(QStringLiteral("assets")).toArray();
-
-    for (const QJsonValue &value : assets) {
-        if (!value.isObject())
-            continue;
-
-        const QString name =
-            value.toObject().value(QStringLiteral("name")).toString();
-
-        if (name == expectedManifest)
-            hasManifest = true;
-
-        if (name == expectedFullPackage)
-            hasFullPackage = true;
-    }
-
-    if (!hasManifest || !hasFullPackage) {
+    // Keep the full package check even when a delta is available, because
+    // the updater must always have a valid fallback package.
+    if (!releaseHasAsset(selectedRelease, expectedFullPackage)) {
         m_updateAvailable = false;
         setChecking(false);
         setStatus(QStringLiteral(
-            "This release does not contain the required update assets."));
+            "This release does not contain the required full update package."));
         emit changed();
         return;
     }
 
     const QUrl manifestUrl =
-        releaseDownloadUrl(latest, expectedManifest);
+        releaseDownloadUrl(m_latestTag, expectedManifest);
 
     if (!isValidHttpsUrl(manifestUrl)) {
         m_updateAvailable = false;
@@ -374,7 +450,7 @@ void DesktopUpdater::handleReleaseReply(QNetworkReply *reply)
         return;
     }
 
-    setStatus(QStringLiteral("Update %1 is available.").arg(latest));
+    setStatus(QStringLiteral("Update %1 is available.").arg(m_latestVersion));
     requestManifest(manifestUrl);
 }
 
@@ -504,7 +580,7 @@ void DesktopUpdater::handleManifestReply(QNetworkReply *reply)
     }
 
     const QUrl archiveUrl =
-        releaseDownloadUrl(m_latestVersion, m_selectedArchiveName);
+        releaseDownloadUrl(m_latestTag, m_selectedArchiveName);
 
     if (!isValidHttpsUrl(archiveUrl)) {
         setChecking(false);
@@ -604,7 +680,8 @@ bool DesktopUpdater::validateManifest(
         if (!sizeValue.isDouble() ||
             sizeValue.toDouble() < 0 ||
             sizeValue.toDouble() !=
-                static_cast<double>(static_cast<qint64>(sizeValue.toDouble()))) {
+                static_cast<double>(
+                    static_cast<qint64>(sizeValue.toDouble()))) {
             return failValidation(QStringLiteral("Invalid file size"));
         }
 
@@ -656,6 +733,7 @@ bool DesktopUpdater::validateManifest(
 
     return true;
 }
+
 void DesktopUpdater::requestArchive(const QUrl &url)
 {
     if (!isValidHttpsUrl(url)) {
@@ -757,7 +835,7 @@ void DesktopUpdater::requestArchive(const QUrl &url)
                 m_selectedArchiveName = fullPackageAssetName();
 
                 const QUrl fullUrl =
-                    releaseDownloadUrl(m_latestVersion,
+                    releaseDownloadUrl(m_latestTag,
                                        m_selectedArchiveName);
 
                 requestArchive(fullUrl);
@@ -794,7 +872,7 @@ void DesktopUpdater::handleArchiveReply(QNetworkReply *reply)
             m_selectedArchiveName = fullPackageAssetName();
 
             requestArchive(releaseDownloadUrl(
-                m_latestVersion, m_selectedArchiveName));
+                m_latestTag, m_selectedArchiveName));
             return;
         }
 
@@ -987,7 +1065,13 @@ void DesktopUpdater::startHelper()
 
 void DesktopUpdater::openReleasePage()
 {
-    if (!QDesktopServices::openUrl(QUrl(releasePageUrl()))) {
+    const QString url = m_latestTag.isEmpty()
+        ? releasePageUrl()
+        : QStringLiteral(
+              "https://github.com/mohamedbassem612/Velune/releases/tag/%1")
+              .arg(QString::fromLatin1(QUrl::toPercentEncoding(m_latestTag)));
+
+    if (!QDesktopServices::openUrl(QUrl(url))) {
         setStatus(QStringLiteral(
             "Could not open the release page. Visit "
             "github.com/mohamedbassem612/Velune/releases manually."));
@@ -995,3 +1079,4 @@ void DesktopUpdater::openReleasePage()
 }
 
 } // namespace velune
+
