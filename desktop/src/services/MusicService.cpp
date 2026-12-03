@@ -1156,6 +1156,11 @@ void MusicService::action(QString name) {
         } else
             emit message("Choose a song first.");
     } else if ((name == "next" || name == "previous") && !queue.isEmpty()) {
+        if (name == "previous" && current["position"].toDouble() > 3000) {
+            play(queue, current["index"].toInt());
+            return;
+        }
+
         int i = current["index"].toInt() + (name == "next" ? 1 : -1);
         if (shuffled)
             i = QRandomGenerator::global()->bounded(queue.size());
