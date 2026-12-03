@@ -50,7 +50,8 @@ private val WhatsNewContent: Map<String, List<String>> = mapOf(
         "One permission tap restores old songs: no more delete prompts"
     ),
     "1.4.18" to listOf(
-        "No changes in this release"
+        "Control playback with your keyboard's media keys and Windows lock-screen media controls.",
+        "Play, pause, and skip tracks directly from the Windows taskbar thumbnail controls."
     )
 )
 
