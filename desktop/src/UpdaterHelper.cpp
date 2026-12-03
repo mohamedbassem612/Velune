@@ -1,5 +1,6 @@
-#include <QCoreApplication>
+
 #include <QCryptographicHash>
+#include <QDateTime>
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
@@ -12,23 +13,36 @@
 #include <QRegularExpression>
 #include <QSet>
 #include <QStringList>
+#include <QStandardPaths>
 #include <QThread>
-#include <QDateTime>
-
-#include <algorithm>
-#include <cerrno>
-#include <cstdio>
-#include <cstdlib>
-#include <limits>
 
 #ifdef Q_OS_WIN
+#include <QApplication>
+#include <QLabel>
+#include <QProgressBar>
+#include <QPushButton>
+#include <QVBoxLayout>
+#include <QWidget>
 #include <windows.h>
+#include <tlhelp32.h>
 #else
+#include <QCoreApplication>
 #include <signal.h>
 #include <unistd.h>
 #endif
 
+#include <algorithm>
+#include <cerrno>
+#include <cstdio>
+#include <limits>
+
 namespace {
+
+constexpr qint64 kLogMaximumBytes = 1024 * 1024;
+constexpr int kParentWaitMs = 10 * 60 * 1000;
+constexpr int kOtherInstancesWaitMs = 60 * 1000;
+constexpr int kCopyRetryCount = 10;
+constexpr int kCopyRetryDelayMs = 500;
 
 struct Options {
     QString root;
@@ -39,6 +53,7 @@ struct Options {
     QString platform;
     QString version;
     QString restartArguments;
+    QString marker;
     qint64 parentPid = -1;
     bool delta = false;
 };
@@ -66,14 +81,194 @@ struct BackupEntry {
     bool existed = false;
 };
 
+class Logger {
+public:
+    static Logger &instance() {
+        static Logger logger;
+        return logger;
+    }
+
+    void initialize() {
+        QString directory =
+            QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+
+        if (directory.isEmpty())
+            directory = QDir::home().filePath(QStringLiteral(".local/share/Velune"));
+
+        QDir().mkpath(directory);
+        m_path = QDir(directory).filePath(QStringLiteral("updater.log"));
+
+        QFile file(m_path);
+        if (file.exists() && file.size() > kLogMaximumBytes) {
+            file.open(QIODevice::WriteOnly | QIODevice::Truncate);
+            file.close();
+        }
+
+        log(QStringLiteral("Updater helper started"));
+    }
+
+    void log(const QString &message) {
+        const QString line =
+            QStringLiteral("[%1] %2\n")
+                .arg(QDateTime::currentDateTime().toString(Qt::ISODateWithMs),
+                     message);
+
+        std::fprintf(stderr, "%s", qPrintable(line));
+        std::fflush(stderr);
+
+        if (m_path.isEmpty())
+            return;
+
+        QFile file(m_path);
+        if (file.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text)) {
+            file.write(line.toUtf8());
+            file.close();
+        }
+    }
+
+private:
+    QString m_path;
+};
+
+void logMessage(const QString &message) {
+    Logger::instance().log(message);
+}
+
 QString errorText(const QString &message) {
     return QStringLiteral("Updater error: %1").arg(message);
 }
 
 bool fail(const QString &message) {
-    std::fprintf(stderr, "%s\n", qPrintable(errorText(message)));
+    logMessage(errorText(message));
     return false;
 }
+
+class MarkerGuard {
+public:
+    explicit MarkerGuard(const QString &path)
+        : m_path(path) {
+        if (m_path.isEmpty())
+            return;
+
+        QFile file(m_path);
+        if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            logMessage(QStringLiteral("Could not create update marker: %1: %2")
+                           .arg(m_path, file.errorString()));
+            return;
+        }
+
+        file.write(QByteArray::number(QCoreApplication::applicationPid()));
+        file.write("\n");
+        file.close();
+        m_created = true;
+        logMessage(QStringLiteral("Update marker created"));
+    }
+
+    ~MarkerGuard() {
+        if (m_created) {
+            if (QFile::remove(m_path))
+                logMessage(QStringLiteral("Update marker removed"));
+            else
+                logMessage(QStringLiteral("WARNING: Could not remove update marker"));
+        }
+    }
+
+    bool isValid() const {
+        return m_created;
+    }
+
+private:
+    QString m_path;
+    bool m_created = false;
+};
+
+#ifdef Q_OS_WIN
+class ProgressWindow final : public QWidget {
+public:
+    ProgressWindow() {
+        setWindowTitle(QStringLiteral("Velune Update"));
+        setWindowFlags(Qt::Window
+                       | Qt::WindowStaysOnTopHint
+                       | Qt::CustomizeWindowHint
+                       | Qt::WindowTitleHint);
+        setFixedWidth(420);
+
+        auto *layout = new QVBoxLayout(this);
+        layout->setContentsMargins(18, 16, 18, 16);
+        layout->setSpacing(12);
+
+        m_status = new QLabel(QStringLiteral("Preparing update…"), this);
+        m_status->setWordWrap(true);
+
+        m_progress = new QProgressBar(this);
+        m_progress->setRange(0, 1);
+        m_progress->setValue(0);
+        m_progress->setTextVisible(true);
+        m_progress->setFormat(QStringLiteral("%v / %m files"));
+
+        m_close = new QPushButton(QStringLiteral("Close"), this);
+        m_close->setVisible(false);
+        QObject::connect(m_close, &QPushButton::clicked, this, &QWidget::close);
+
+        layout->addWidget(m_status);
+        layout->addWidget(m_progress);
+        layout->addWidget(m_close);
+
+        setMinimumHeight(125);
+        show();
+        raise();
+        activateWindow();
+        QApplication::processEvents();
+    }
+
+    void setStatus(const QString &status) {
+        m_status->setText(status);
+        QApplication::processEvents();
+    }
+
+    void setTotal(int total) {
+        m_progress->setRange(0, qMax(1, total));
+        m_progress->setValue(0);
+        m_progress->setFormat(QStringLiteral("%v / %m files"));
+        QApplication::processEvents();
+    }
+
+    void setProgress(int completed, int total, const QString &status) {
+        m_progress->setRange(0, qMax(1, total));
+        m_progress->setValue(qBound(0, completed, qMax(1, total)));
+        m_status->setText(status);
+        QApplication::processEvents();
+    }
+
+    void showFailure(const QString &message) {
+        m_status->setText(
+            QStringLiteral("The update could not be completed.\n\n%1")
+                .arg(message));
+        m_progress->setFormat(QStringLiteral("Update failed"));
+        m_close->setVisible(true);
+        adjustSize();
+        raise();
+        activateWindow();
+        QApplication::processEvents();
+
+        // Keep the marker in place until the user closes the failure window.
+        // The application must not start against a potentially partial install.
+        while (isVisible())
+            QApplication::processEvents(QEventLoop::AllEvents, 100);
+    }
+
+    void finishSuccessfully() {
+        setStatus(QStringLiteral("Update complete. Restarting Velune…"));
+        close();
+        QApplication::processEvents();
+    }
+
+private:
+    QLabel *m_status = nullptr;
+    QProgressBar *m_progress = nullptr;
+    QPushButton *m_close = nullptr;
+};
+#endif
 
 bool parseOptions(const QStringList &arguments, Options *options) {
     if (!options)
@@ -106,7 +301,8 @@ bool parseOptions(const QStringList &arguments, Options *options) {
         QStringLiteral("--platform"),
         QStringLiteral("--version"),
         QStringLiteral("--delta"),
-        QStringLiteral("--restart-args")
+        QStringLiteral("--restart-args"),
+        QStringLiteral("--marker")
     };
 
     for (const QString &key : required) {
@@ -134,6 +330,7 @@ bool parseOptions(const QStringList &arguments, Options *options) {
     options->platform = values.value(QStringLiteral("--platform"));
     options->version = values.value(QStringLiteral("--version"));
     options->restartArguments = values.value(QStringLiteral("--restart-args"));
+    options->marker = QDir::cleanPath(values.value(QStringLiteral("--marker")));
 
     if (options->platform != QStringLiteral("linux-x86_64")
         && options->platform != QStringLiteral("windows-x64")) {
@@ -152,6 +349,9 @@ bool parseOptions(const QStringList &arguments, Options *options) {
         || options->version.contains(QRegularExpression(QStringLiteral("\\s")))) {
         return fail(QStringLiteral("Invalid target version"));
     }
+
+    if (options->marker.isEmpty())
+        return fail(QStringLiteral("Update marker path is empty"));
 
     return true;
 }
@@ -185,23 +385,6 @@ bool safeRelativePath(const QString &input, QString *normalized = nullptr) {
 
 QString absoluteCleanPath(const QString &path) {
     return QDir::cleanPath(QFileInfo(path).absoluteFilePath());
-}
-
-bool isInsideDirectory(const QString &candidate, const QString &directory) {
-    const QString root = absoluteCleanPath(directory);
-    const QString path = absoluteCleanPath(candidate);
-
-#ifdef Q_OS_WIN
-    const QString normalizedRoot = root.toCaseFolded();
-    const QString normalizedPath = path.toCaseFolded();
-#else
-    const QString normalizedRoot = root;
-    const QString normalizedPath = path;
-#endif
-
-    return normalizedPath == normalizedRoot
-        || normalizedPath.startsWith(
-            normalizedRoot + QDir::separator());
 }
 
 QString pathFor(const QString &root, const QString &relative) {
@@ -345,26 +528,37 @@ bool readManifest(const QString &path, Manifest *manifest) {
 }
 
 bool waitForParent(qint64 pid) {
+    logMessage(QStringLiteral("Waiting for parent process %1 to exit").arg(pid));
+
 #ifdef Q_OS_WIN
     HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, static_cast<DWORD>(pid));
 
-    if (!process)
-        return fail(QStringLiteral("Cannot open the parent process"));
+    if (!process) {
+        const DWORD error = GetLastError();
+        if (error == ERROR_INVALID_PARAMETER) {
+            logMessage(QStringLiteral("Parent process no longer exists"));
+            return true;
+        }
+        return fail(QStringLiteral("Cannot open parent process (Windows error %1)")
+                        .arg(error));
+    }
 
-    const DWORD result = WaitForSingleObject(process, 10 * 60 * 1000);
+    const DWORD result = WaitForSingleObject(process, kParentWaitMs);
     CloseHandle(process);
 
     if (result != WAIT_OBJECT_0)
         return fail(QStringLiteral("Timed out waiting for the application to exit"));
 
+    logMessage(QStringLiteral("Parent process exited"));
     return true;
 #else
-    const qint64 timeoutMs = 10 * 60 * 1000;
     qint64 elapsed = 0;
 
-    while (elapsed < timeoutMs) {
-        if (kill(static_cast<pid_t>(pid), 0) != 0 && errno == ESRCH)
+    while (elapsed < kParentWaitMs) {
+        if (kill(static_cast<pid_t>(pid), 0) != 0 && errno == ESRCH) {
+            logMessage(QStringLiteral("Parent process exited"));
             return true;
+        }
 
         QThread::msleep(200);
         elapsed += 200;
@@ -373,6 +567,68 @@ bool waitForParent(qint64 pid) {
     return fail(QStringLiteral("Timed out waiting for the application to exit"));
 #endif
 }
+
+#ifdef Q_OS_WIN
+bool veluneProcessIsRunning(QString *error = nullptr) {
+    HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+
+    if (snapshot == INVALID_HANDLE_VALUE) {
+        if (error)
+            *error = QStringLiteral("Could not inspect running processes (Windows error %1)")
+                         .arg(GetLastError());
+        return true;
+    }
+
+    PROCESSENTRY32W entry{};
+    entry.dwSize = sizeof(entry);
+
+    bool found = false;
+
+    if (Process32FirstW(snapshot, &entry)) {
+        do {
+            if (entry.th32ProcessID == GetCurrentProcessId())
+                continue;
+
+            if (_wcsicmp(entry.szExeFile, L"velune.exe") == 0) {
+                found = true;
+                break;
+            }
+        } while (Process32NextW(snapshot, &entry));
+    }
+
+    CloseHandle(snapshot);
+    return found;
+}
+
+bool waitForOtherVeluneInstances() {
+    logMessage(QStringLiteral("Checking for other Velune processes"));
+
+    qint64 elapsed = 0;
+
+    while (elapsed <= kOtherInstancesWaitMs) {
+        QString inspectionError;
+        const bool running = veluneProcessIsRunning(&inspectionError);
+
+        if (!inspectionError.isEmpty())
+            return fail(inspectionError);
+
+        if (!running) {
+            logMessage(QStringLiteral("No other Velune process is running"));
+            return true;
+        }
+
+        QThread::msleep(250);
+        elapsed += 250;
+    }
+
+    return fail(QStringLiteral(
+        "Another Velune instance is still running. No installation files were changed."));
+}
+#else
+bool waitForOtherVeluneInstances() {
+    return true;
+}
+#endif
 
 bool runProcess(const QString &program,
                 const QStringList &arguments,
@@ -533,20 +789,17 @@ bool validateZipEntries(const QString &archivePath,
         const QString name = QString::fromUtf8(
             central.constData() + offset + 46, nameLength);
 
-        QString relativePath;
         const bool directoryEntry = name.endsWith(QLatin1Char('/'));
-
         const QString pathToValidate = directoryEntry
             ? name.left(name.size() - 1)
             : name;
 
-        if (!safeRelativePath(pathToValidate, &relativePath)) {
+        if (!safeRelativePath(pathToValidate)) {
             if (error)
                 *error = QStringLiteral("ZIP contains an unsafe path");
             return false;
         }
 
-        // The upper 16 bits contain Unix mode bits when created on Unix.
         const quint16 creatorSystem = madeBy >> 8;
         const quint32 unixMode = externalAttributes >> 16;
         const quint32 fileType = unixMode & 0170000;
@@ -565,8 +818,6 @@ bool validateZipEntries(const QString &archivePath,
             }
         }
 
-        // Two distinct names pointing at the same local header can act as
-        // hard-link aliases. The generated updater ZIPs never need this.
         if (localOffsets.contains(localOffset)) {
             if (error)
                 *error = QStringLiteral("ZIP contains aliased local file entries");
@@ -576,7 +827,7 @@ bool validateZipEntries(const QString &archivePath,
         localOffsets.insert(localOffset);
 
         if (entries)
-            entries->append(relativePath);
+            entries->append(pathToValidate);
 
         offset += recordLength;
     }
@@ -594,19 +845,6 @@ bool validateTarEntries(const QString &archivePath,
                         QStringList *entries,
                         QString *error) {
 #ifndef Q_OS_WIN
-    QString processError;
-
-    if (!runProcess(QStringLiteral("tar"),
-                    {QStringLiteral("-tvzf"),
-                     archivePath,
-                     QStringLiteral("--quoting-style=escape")},
-                    QString(),
-                    &processError)) {
-        if (error)
-            *error = QStringLiteral("Cannot inspect tar archive: %1").arg(processError);
-        return false;
-    }
-
     QProcess process;
     process.setProgram(QStringLiteral("tar"));
     process.setArguments({
@@ -616,7 +854,9 @@ bool validateTarEntries(const QString &archivePath,
     });
     process.start();
 
-    if (!process.waitForStarted(10000) || !process.waitForFinished(10 * 60 * 1000)
+    if (!process.waitForStarted(10000)
+        || !process.waitForFinished(10 * 60 * 1000)
+        || process.exitStatus() != QProcess::NormalExit
         || process.exitCode() != 0) {
         if (error)
             *error = QStringLiteral("Cannot list tar archive");
@@ -638,10 +878,6 @@ bool validateTarEntries(const QString &archivePath,
                 *error = QStringLiteral("Tar archive contains a link or special file");
             return false;
         }
-
-        // GNU tar's escaped listing separates the metadata from the name
-        // after the owner/group and timestamp columns. Validate the name
-        // again after extraction as a second independent boundary check.
     }
 
     Q_UNUSED(entries);
@@ -675,7 +911,13 @@ bool validateArchive(const Options &options, QString *error) {
 bool extractArchive(const Options &options,
                     const QString &destination,
                     QString *error) {
-    QDir().mkpath(destination);
+    if (!QDir().mkpath(destination)) {
+        if (error)
+            *error = QStringLiteral("Cannot create extraction directory");
+        return false;
+    }
+
+    logMessage(QStringLiteral("Extracting update archive"));
 
 #ifdef Q_OS_WIN
     QString escapedArchive = options.archive;
@@ -690,7 +932,7 @@ bool extractArchive(const Options &options,
             "[System.IO.Compression.ZipFile]::ExtractToDirectory('%1','%2');")
             .arg(escapedArchive, escapedDestination);
 
-    return runProcess(
+    const bool result = runProcess(
         QStringLiteral("powershell.exe"),
         {
             QStringLiteral("-NoProfile"),
@@ -703,34 +945,40 @@ bool extractArchive(const Options &options,
         QString(),
         error);
 #else
-    if (options.delta) {
-        return runProcess(
-            QStringLiteral("unzip"),
-            {
-                QStringLiteral("-qq"),
-                QStringLiteral("-o"),
-                options.archive,
-                QStringLiteral("-d"),
-                destination
-            },
-            QString(),
-            error);
-    }
-
-    return runProcess(
-        QStringLiteral("tar"),
-        {
-            QStringLiteral("-xzf"),
-            options.archive,
-            QStringLiteral("-C"),
-            destination,
-            QStringLiteral("--no-same-owner"),
-            QStringLiteral("--no-same-permissions")
-        },
-        QString(),
-        error);
+    const bool result = options.delta
+        ? runProcess(
+              QStringLiteral("unzip"),
+              {
+                  QStringLiteral("-qq"),
+                  QStringLiteral("-o"),
+                  options.archive,
+                  QStringLiteral("-d"),
+                  destination
+              },
+              QString(),
+              error)
+        : runProcess(
+              QStringLiteral("tar"),
+              {
+                  QStringLiteral("-xzf"),
+                  options.archive,
+                  QStringLiteral("-C"),
+                  destination,
+                  QStringLiteral("--no-same-owner"),
+                  QStringLiteral("--no-same-permissions")
+              },
+              QString(),
+              error);
 #endif
+
+    if (result)
+        logMessage(QStringLiteral("Archive extraction completed"));
+    else
+        logMessage(QStringLiteral("Archive extraction failed: %1").arg(error ? *error : QString()));
+
+    return result;
 }
+
 QString packageRoot(const QString &extractionRoot, bool delta) {
     QDir root(extractionRoot);
 
@@ -774,8 +1022,8 @@ bool validateExtractedTree(const QString &root,
         }
 
         const QString relative =
-            QDir(root).relativeFilePath(absolutePath).replace(QDir::separator(),
-                                                               QLatin1Char('/'));
+            QDir(root).relativeFilePath(absolutePath)
+                .replace(QDir::separator(), QLatin1Char('/'));
 
         if (!safeRelativePath(relative)) {
             if (error)
@@ -840,7 +1088,17 @@ bool validateExtractedTree(const QString &root,
 
 bool verifyInstalledTree(const QString &root,
                          const Manifest &manifest,
-                         QString *error) {
+                         QString *error,
+#ifdef Q_OS_WIN
+                         ProgressWindow *window
+#else
+                         void *window
+#endif
+                         ) {
+    Q_UNUSED(window);
+    int completed = 0;
+    const int total = manifest.files.size();
+
     for (const ManifestFile &entry : manifest.files) {
         const QString absolutePath = pathFor(root, entry.path);
         const QFileInfo info(absolutePath);
@@ -862,6 +1120,12 @@ bool verifyInstalledTree(const QString &root,
                     : hashError;
             return false;
         }
+
+        ++completed;
+#ifdef Q_OS_WIN
+        if (window)
+            window->setProgress(completed, total, QStringLiteral("Verifying installed files…"));
+#endif
     }
 
     return true;
@@ -899,25 +1163,42 @@ bool copyFile(const QString &source,
     }
 
 #ifdef Q_OS_WIN
-    if (QFileInfo::exists(destination)) {
-        if (!MoveFileExW(reinterpret_cast<LPCWSTR>(temporaryPath.utf16()),
-                         reinterpret_cast<LPCWSTR>(destination.utf16()),
-                         MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-            QFile::remove(temporaryPath);
-            if (error)
-                *error = QStringLiteral("Cannot replace %1 (Windows error %2)")
-                             .arg(destination)
-                             .arg(GetLastError());
-            return false;
+    bool installed = false;
+    DWORD lastError = ERROR_SUCCESS;
+
+    for (int attempt = 0; attempt < kCopyRetryCount; ++attempt) {
+        const DWORD flags = MOVEFILE_WRITE_THROUGH
+            | (QFileInfo::exists(destination) ? MOVEFILE_REPLACE_EXISTING : 0);
+
+        if (MoveFileExW(reinterpret_cast<LPCWSTR>(temporaryPath.utf16()),
+                        reinterpret_cast<LPCWSTR>(destination.utf16()),
+                        flags)) {
+            installed = true;
+            break;
         }
-    } else if (!MoveFileExW(reinterpret_cast<LPCWSTR>(temporaryPath.utf16()),
-                            reinterpret_cast<LPCWSTR>(destination.utf16()),
-                            MOVEFILE_WRITE_THROUGH)) {
+
+        lastError = GetLastError();
+
+        if (lastError != ERROR_ACCESS_DENIED
+            && lastError != ERROR_SHARING_VIOLATION) {
+            break;
+        }
+
+        if (attempt + 1 < kCopyRetryCount) {
+            logMessage(QStringLiteral("Retrying locked file replacement (%1/%2): %3")
+                           .arg(attempt + 1)
+                           .arg(kCopyRetryCount)
+                           .arg(destination));
+            QThread::msleep(kCopyRetryDelayMs);
+        }
+    }
+
+    if (!installed) {
         QFile::remove(temporaryPath);
         if (error)
             *error = QStringLiteral("Cannot install %1 (Windows error %2)")
                          .arg(destination)
-                         .arg(GetLastError());
+                         .arg(lastError);
         return false;
     }
 #else
@@ -1013,12 +1294,16 @@ bool makeBackup(const QString &root,
         backup->append(entry);
     }
 
+    logMessage(QStringLiteral("Backup completed for %1 installation paths")
+                   .arg(backup->size()));
     return true;
 }
 
 bool rollback(const QString &root,
               const QList<BackupEntry> &backup,
               QString *error) {
+    logMessage(QStringLiteral("Starting rollback"));
+
     bool success = true;
     QStringList errors;
 
@@ -1045,6 +1330,8 @@ bool rollback(const QString &root,
     if (!success && error)
         *error = errors.join(QLatin1Char('\n'));
 
+    logMessage(success ? QStringLiteral("Rollback completed")
+                       : QStringLiteral("Rollback failed: %1").arg(errors.join("; ")));
     return success;
 }
 
@@ -1074,9 +1361,6 @@ bool restartApplication(const Options &options, QString *error) {
     QStringList arguments;
 
     if (!options.restartArguments.isEmpty()) {
-        // Arguments are passed as a single string by the GUI. The updater
-        // intentionally accepts only an empty value or a JSON string array
-        // to avoid shell-style parsing and quoting ambiguities.
         QJsonParseError parseError;
         const QJsonDocument document =
             QJsonDocument::fromJson(options.restartArguments.toUtf8(), &parseError);
@@ -1117,40 +1401,66 @@ bool restartApplication(const Options &options, QString *error) {
         return false;
     }
 
+    logMessage(QStringLiteral("Restarted Velune (PID %1)").arg(newPid));
     return true;
 }
 
-bool performUpdate(const Options &options) {
+bool performUpdate(const Options &options
+#ifdef Q_OS_WIN
+                   , ProgressWindow *window
+#endif
+                   , QString *finalError) {
+    auto setFailure = [&](const QString &message) {
+        if (finalError)
+            *finalError = message;
+        logMessage(errorText(message));
+        return false;
+    };
+
     Manifest manifest;
 
+    logMessage(QStringLiteral("Reading update manifest"));
     if (!readManifest(options.manifest, &manifest))
-        return false;
+        return setFailure(QStringLiteral("Could not read or validate the update manifest"));
 
     if (manifest.version != options.version)
-        return fail(QStringLiteral("Manifest version does not match requested version"));
+        return setFailure(QStringLiteral("Manifest version does not match requested version"));
 
     if (manifest.platform != options.platform)
-        return fail(QStringLiteral("Manifest platform does not match this updater"));
+        return setFailure(QStringLiteral("Manifest platform does not match this updater"));
 
     if (options.delta && manifest.deltaAsset.isEmpty())
-        return fail(QStringLiteral("Manifest does not declare a delta package"));
+        return setFailure(QStringLiteral("Manifest does not declare a delta package"));
 
     if (!options.delta && manifest.fullPackageAsset.isEmpty())
-        return fail(QStringLiteral("Manifest does not declare a full package"));
+        return setFailure(QStringLiteral("Manifest does not declare a full package"));
 
     if (!QFileInfo(options.root).isDir())
-        return fail(QStringLiteral("Installation root does not exist"));
+        return setFailure(QStringLiteral("Installation root does not exist"));
 
     if (!QFileInfo(options.root).isWritable())
-        return fail(QStringLiteral("Installation directory is not writable"));
+        return setFailure(QStringLiteral("Installation directory is not writable"));
+
+#ifdef Q_OS_WIN
+    if (window)
+        window->setTotal(manifest.files.size());
+#endif
 
     if (!waitForParent(options.parentPid))
-        return false;
+        return setFailure(QStringLiteral("Timed out waiting for the previous Velune process"));
+
+    // This check must happen before any installation file is modified.
+    if (!waitForOtherVeluneInstances())
+        return setFailure(QStringLiteral(
+            "Another Velune instance is still running. Close it and retry the update."));
 
     QString archiveError;
+    logMessage(QStringLiteral("Validating update archive"));
 
     if (!validateArchive(options, &archiveError))
-        return fail(archiveError);
+        return setFailure(archiveError);
+
+    logMessage(QStringLiteral("Archive validation completed"));
 
     const QString workRoot = QFileInfo(options.manifest).absolutePath();
     const QString extractionRoot = QDir(workRoot).filePath(QStringLiteral("extracted"));
@@ -1160,17 +1470,29 @@ bool performUpdate(const Options &options) {
     QDir(backupRoot).removeRecursively();
 
     if (!QDir().mkpath(extractionRoot) || !QDir().mkpath(backupRoot))
-        return fail(QStringLiteral("Cannot create updater working directories"));
+        return setFailure(QStringLiteral("Cannot create updater working directories"));
+
+#ifdef Q_OS_WIN
+    if (window)
+        window->setStatus(QStringLiteral("Extracting update package…"));
+#endif
 
     QString extractionError;
 
     if (!extractArchive(options, extractionRoot, &extractionError))
-        return fail(extractionError);
+        return setFailure(extractionError);
+
+#ifdef Q_OS_WIN
+    if (window)
+        window->setStatus(QStringLiteral("Checking extracted files…"));
+#endif
 
     const QString sourceRoot = packageRoot(extractionRoot, options.delta);
 
     if (!validateExtractedTree(sourceRoot, manifest, options.delta, &extractionError))
-        return fail(extractionError);
+        return setFailure(extractionError);
+
+    logMessage(QStringLiteral("Extracted files validated"));
 
     QStringList pathsToBackup;
 
@@ -1180,16 +1502,13 @@ bool performUpdate(const Options &options) {
         if (QFileInfo::exists(source))
             pathsToBackup.append(entry.path);
         else if (!options.delta)
-            return fail(QStringLiteral("Full package is missing %1").arg(entry.path));
+            return setFailure(QStringLiteral("Full package is missing %1").arg(entry.path));
     }
 
     if (options.delta) {
         for (const QString &removed : manifest.removed)
             pathsToBackup.append(removed);
 
-        // The delta archive only contains changed files. Verify that every
-        // unchanged installed file still matches the final manifest before
-        // modifying anything. Otherwise a full package is required.
         for (const ManifestFile &entry : manifest.files) {
             const QString source = pathFor(sourceRoot, entry.path);
 
@@ -1201,15 +1520,16 @@ bool performUpdate(const Options &options) {
 
             if (!installedInfo.isFile() || installedInfo.isSymLink()
                 || installedInfo.size() != entry.size) {
-                return fail(QStringLiteral("Delta base does not match target manifest: %1")
-                                .arg(entry.path));
+                return setFailure(
+                    QStringLiteral("Delta base does not match target manifest: %1")
+                        .arg(entry.path));
             }
 
             QString hashError;
             if (sha256File(installed, &hashError) != entry.sha256
                 || !hashError.isEmpty()) {
-                return fail(QStringLiteral("Delta base is incompatible at %1")
-                                .arg(entry.path));
+                return setFailure(
+                    QStringLiteral("Delta base is incompatible at %1").arg(entry.path));
             }
         }
     } else {
@@ -1217,30 +1537,50 @@ bool performUpdate(const Options &options) {
             pathsToBackup.append(removed);
     }
 
+#ifdef Q_OS_WIN
+    if (window)
+        window->setStatus(QStringLiteral("Backing up current installation…"));
+#endif
+
     QList<BackupEntry> backup;
     QString backupError;
 
     if (!makeBackup(options.root, backupRoot, pathsToBackup, &backup, &backupError))
-        return fail(backupError);
+        return setFailure(backupError);
 
     QString updateError;
+    int completed = 0;
+    const int total = manifest.files.size();
+
+#ifdef Q_OS_WIN
+    if (window)
+        window->setProgress(0, total, QStringLiteral("Installing update files…"));
+#endif
+
+    logMessage(QStringLiteral("Starting installation copy"));
 
     for (const ManifestFile &entry : manifest.files) {
         const QString source = pathFor(sourceRoot, entry.path);
 
-        if (!QFileInfo::exists(source))
-            continue;
+        if (QFileInfo::exists(source)) {
+            const QString destination = pathFor(options.root, entry.path);
 
-        const QString destination = pathFor(options.root, entry.path);
+            if (!copyFile(source, destination, &updateError)) {
+                QString rollbackError;
+                const bool rolledBack = rollback(options.root, backup, &rollbackError);
 
-        if (!copyFile(source, destination, &updateError)) {
-            QString rollbackError;
-            const bool rolledBack = rollback(options.root, backup, &rollbackError);
-
-            return fail(rolledBack
-                ? updateError
-                : updateError + QStringLiteral("\nRollback also failed:\n") + rollbackError);
+                return setFailure(rolledBack
+                    ? updateError
+                    : updateError + QStringLiteral("\nRollback also failed:\n") + rollbackError);
+            }
         }
+
+        ++completed;
+#ifdef Q_OS_WIN
+        if (window)
+            window->setProgress(completed, total,
+                                QStringLiteral("Installing update files…"));
+#endif
     }
 
     for (const QString &removed : manifest.removed) {
@@ -1250,22 +1590,38 @@ bool performUpdate(const Options &options) {
             QString rollbackError;
             const bool rolledBack = rollback(options.root, backup, &rollbackError);
 
-            return fail(rolledBack
+            return setFailure(rolledBack
                 ? updateError
                 : updateError + QStringLiteral("\nRollback also failed:\n") + rollbackError);
         }
     }
 
     removeEmptyDirectories(options.root);
+    logMessage(QStringLiteral("Installation copy completed"));
 
-    if (!verifyInstalledTree(options.root, manifest, &updateError)) {
+#ifdef Q_OS_WIN
+    if (window)
+        window->setProgress(0, total, QStringLiteral("Verifying installed files…"));
+#endif
+
+    logMessage(QStringLiteral("Verifying installed files"));
+
+    if (!verifyInstalledTree(options.root, manifest, &updateError,
+#ifdef Q_OS_WIN
+                             window
+#else
+                             nullptr
+#endif
+                             )) {
         QString rollbackError;
         const bool rolledBack = rollback(options.root, backup, &rollbackError);
 
-        return fail(rolledBack
+        return setFailure(rolledBack
             ? updateError
             : updateError + QStringLiteral("\nRollback also failed:\n") + rollbackError);
     }
+
+    logMessage(QStringLiteral("Installed files verified successfully"));
 
     QString restartError;
 
@@ -1273,28 +1629,59 @@ bool performUpdate(const Options &options) {
         QString rollbackError;
         const bool rolledBack = rollback(options.root, backup, &rollbackError);
 
-        return fail(rolledBack
+        return setFailure(rolledBack
             ? restartError
             : restartError + QStringLiteral("\nRollback also failed:\n") + rollbackError);
     }
 
-    std::fprintf(stdout, "Velune updated successfully to %s\n",
-                 qPrintable(manifest.version));
+    logMessage(QStringLiteral("Update completed successfully: %1").arg(manifest.version));
     return true;
 }
 
 } // namespace
 
 int main(int argc, char *argv[]) {
+#ifdef Q_OS_WIN
+    QApplication application(argc, argv);
+#else
     QCoreApplication application(argc, argv);
+#endif
+
+    QCoreApplication::setApplicationName(QStringLiteral("Velune"));
+    Logger::instance().initialize();
 
     Options options;
 
     if (!parseOptions(application.arguments(), &options))
         return 2;
 
-    if (!performUpdate(options))
+    MarkerGuard marker(options.marker);
+
+    if (!marker.isValid())
+        return 2;
+
+#ifdef Q_OS_WIN
+    ProgressWindow window;
+    QString error;
+
+    if (!performUpdate(options, &window, &error)) {
+        logMessage(QStringLiteral("Update failed; displaying failure details"));
+        window.showFailure(error.isEmpty()
+            ? QStringLiteral("An unexpected update error occurred. See updater.log.")
+            : error);
+        logMessage(QStringLiteral("Failure window closed by user"));
+        return 1;
+    }
+
+    window.finishSuccessfully();
+    return 0;
+#else
+    QString error;
+
+    if (!performUpdate(options, &error))
         return 1;
 
     return 0;
+#endif
 }
+
