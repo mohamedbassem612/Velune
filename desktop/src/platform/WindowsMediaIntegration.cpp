@@ -130,9 +130,10 @@ QImage drawButtonIcon(WindowsMediaIntegration::TaskbarButtonId button,
 
     switch (button) {
     case WindowsMediaIntegration::PreviousButton:
-        path.moveTo(7, 5);
-        path.lineTo(17, 12);
-        path.lineTo(7, 19);
+        // Previous: vertical bar followed by a left-facing triangle.
+        path.moveTo(17, 5);
+        path.lineTo(7, 12);
+        path.lineTo(17, 19);
         path.closeSubpath();
         painter.drawPath(path);
         painter.drawRect(QRectF(4, 5, 2, 14));
@@ -152,9 +153,10 @@ QImage drawButtonIcon(WindowsMediaIntegration::TaskbarButtonId button,
         break;
 
     case WindowsMediaIntegration::NextButton:
-        path.moveTo(17, 5);
-        path.lineTo(7, 12);
-        path.lineTo(17, 19);
+        // Next: right-facing triangle followed by a vertical bar.
+        path.moveTo(7, 5);
+        path.lineTo(17, 12);
+        path.lineTo(7, 19);
         path.closeSubpath();
         painter.drawPath(path);
         painter.drawRect(QRectF(18, 5, 2, 14));
@@ -340,6 +342,9 @@ void WindowsMediaIntegration::initializeTaskbarButtons(HWND hwnd)
         return;
     }
 
+    // Keep the logical order explicitly LTR:
+    // Previous | Play/Pause | Next.
+    // Each HICON contains an explicitly drawn, unmirrored bitmap.
     THUMBBUTTON buttons[3]{};
 
     const auto configureButton = [](THUMBBUTTON &button,
@@ -575,3 +580,4 @@ void WindowsMediaIntegration::destroyIcons()
 } // namespace velune
 
 #endif // Q_OS_WIN
+
