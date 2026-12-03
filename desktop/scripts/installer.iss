@@ -1,3 +1,4 @@
+
 ; Inno Setup script for the Velune Desktop Windows installer.
 ; Compiled by the "Build Windows installer" step in .github/workflows/desktop-packages.yml:
 ;   iscc /DPackageDir=<staged Velune-Desktop folder> /DAppVersion=<version> /O<output dir> desktop/scripts/installer.iss
@@ -19,6 +20,8 @@ AppSupportURL=https://github.com/mohamedbassem612/Velune/issues
 DefaultDirName={autopf}\Velune
 DefaultGroupName=Velune
 OutputBaseFilename=Velune-Desktop-windows-x64-setup
+SetupIconFile=..\assets\velune.ico
+UninstallDisplayIcon={app}\velune.exe
 Compression=lzma2
 SolidCompression=yes
 ArchitecturesAllowed=x64compatible
@@ -37,8 +40,9 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription:
 Source: "{#PackageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\Velune"; Filename: "{app}\velune.exe"
-Name: "{autodesktop}\Velune"; Filename: "{app}\velune.exe"; Tasks: desktopicon
+Name: "{group}\Velune"; Filename: "{app}\velune.exe"; IconFilename: "{app}\velune.exe"; IconIndex: 0
+Name: "{autodesktop}\Velune"; Filename: "{app}\velune.exe"; IconFilename: "{app}\velune.exe"; IconIndex: 0; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\velune.exe"; Description: "Launch Velune"; Flags: nowait postinstall skipifsilent
+
