@@ -15,6 +15,8 @@
 #include <roapi.h>
 #include <systemmediatransportcontrolsinterop.h>
 
+#include <winrt/Windows.Storage.Streams.h>
+
 #include <algorithm>
 #include <cstring>
 

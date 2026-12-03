@@ -24,6 +24,12 @@ class DesktopController;
 class WindowsMediaIntegration final : public QObject,
                                       public QAbstractNativeEventFilter {
 public:
+    enum TaskbarButtonId {
+        PreviousButton = 1,
+        PlayPauseButton = 2,
+        NextButton = 3
+    };
+
     WindowsMediaIntegration(QQuickWindow *window,
                             DesktopController *controller);
     ~WindowsMediaIntegration() override;
@@ -36,12 +42,6 @@ public:
                            qintptr *result) override;
 
 private:
-    enum TaskbarButtonId {
-        PreviousButton = 1,
-        PlayPauseButton = 2,
-        NextButton = 3
-    };
-
     void initializeSystemMediaControls(HWND hwnd);
     void initializeTaskbarButtons(HWND hwnd);
 
