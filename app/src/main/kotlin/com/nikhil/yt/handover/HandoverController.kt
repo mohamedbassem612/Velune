@@ -1,6 +1,10 @@
 package com.nikhil.yt.handover
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.os.SystemClock
@@ -27,6 +31,15 @@ import java.io.File
 import java.util.UUID
 import javax.net.ssl.SSLServerSocket
 import javax.net.ssl.SSLSocket
+
+// A discovered device is only listed while it can actually be reached. NSD is not enough on its own:
+// it never reports peers that vanished because *this* device left the network, and a peer that
+// loses power or Wi-Fi without a goodbye stays cached until its mDNS record expires (minutes).
+private const val LIVENESS_INTERVAL_MS = 10_000L
+private const val LIVENESS_TIMEOUT_MS = 2_000
+private const val LIVENESS_MISSES = 2
+private const val LAN_SETTLE_MS = 1_500L
+private const val DISCOVERY_RETRY_MS = 10_000L
 
 /** Velune Connect: every device accepts LAN peers; each session serializes one audio owner. */
 class HandoverController(private val service: MusicService) : Player.Listener {
@@ -92,7 +105,18 @@ class HandoverController(private val service: MusicService) : Player.Listener {
     private val incomingSlots = kotlinx.coroutines.sync.Semaphore(8)
     private var registration: NsdManager.RegistrationListener? = null
     private var discovery: NsdManager.DiscoveryListener? = null
+    /** Devices that are currently visible. Main thread only. */
     private val found = mutableMapOf<String, HandoverDevice>()
+    /** Devices NSD still reports but that failed liveness probes; probed until they answer again. */
+    private val dormant = mutableMapOf<String, HandoverDevice>()
+    private val misses = mutableMapOf<String, Int>()
+    private var lanGeneration = 0
+    private val connectivity = service.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+    private val lanNetworks = mutableSetOf<Network>()
+    private var settledNetworks = emptySet<Network>()
+    private var lanCallback: ConnectivityManager.NetworkCallback? = null
+    private var lanJob: Job? = null
+    private var livenessJob: Job? = null
     private val peers = mutableMapOf<String, Peer>()
     private val meshPeers = mutableMapOf<String, Peer>()
     private val meshJobs = mutableMapOf<String, Job>()
@@ -368,16 +392,7 @@ class HandoverController(private val service: MusicService) : Player.Listener {
             try {
                 val listener = transport.server(); server = listener
                 serverReady.complete(listener.localPort)
-                val info = NsdServiceInfo().apply {
-                    serviceName = deviceName; serviceType = HANDOVER_SERVICE_TYPE; port = listener.localPort
-                    setAttribute("id", localId); setAttribute("protocol", "4")
-                }
-                registration = object : NsdManager.RegistrationListener {
-                    override fun onServiceRegistered(info: NsdServiceInfo) = Unit
-                    override fun onRegistrationFailed(info: NsdServiceInfo, code: Int) { error.value = "Connect discovery unavailable ($code)" }
-                    override fun onServiceUnregistered(info: NsdServiceInfo) = Unit
-                    override fun onUnregistrationFailed(info: NsdServiceInfo, code: Int) = Unit
-                }.also { nsd.registerService(info, NsdManager.PROTOCOL_DNS_SD, it) }
+                registerNsd(listener.localPort)
                 while (isActive) {
                     val socket = listener.accept() as SSLSocket
                     if (!incomingSlots.tryAcquire()) { socket.close(); continue }
@@ -389,6 +404,30 @@ class HandoverController(private val service: MusicService) : Player.Listener {
             }
         }
     }
+    @Synchronized private fun registerNsd(listeningPort: Int) {
+        val info = NsdServiceInfo().apply {
+            serviceName = deviceName; serviceType = HANDOVER_SERVICE_TYPE; port = listeningPort
+            setAttribute("id", localId); setAttribute("protocol", "4")
+        }
+        registration = object : NsdManager.RegistrationListener {
+            override fun onServiceRegistered(info: NsdServiceInfo) = Unit
+            override fun onRegistrationFailed(info: NsdServiceInfo, code: Int) { error.value = "Connect discovery unavailable ($code)" }
+            override fun onServiceUnregistered(info: NsdServiceInfo) = Unit
+            override fun onUnregistrationFailed(info: NsdServiceInfo, code: Int) = Unit
+        }.also { nsd.registerService(info, NsdManager.PROTOCOL_DNS_SD, it) }
+    }
+    /** After joining another network the old advertisement is not guaranteed to follow us. */
+    private fun reregisterNsd() {
+        val port = server?.localPort?.takeIf { it > 0 } ?: return
+        synchronized(this) {
+            registration?.let { runCatching { nsd.unregisterService(it) } }
+            registration = null
+        }
+        scope.launch {
+            delay(1000) // Let the old record go first so NSD does not rename the new one.
+            if (!closing) registerNsd(port)
+        }
+    }
     fun resumeFromUi() {
         if (isTv || closing || peers.isNotEmpty() || !preferences.getBoolean("reconnect", false)) return
         reconnectEnabled = true
@@ -396,11 +435,19 @@ class HandoverController(private val service: MusicService) : Player.Listener {
         found[preferences.getString("tvId", null)]?.let { connect(it, pair = false) }
     }
     fun startDiscovery() {
-        if (discovery != null || closing) return
+        if (closing) return
+        watchLan()
+        startLiveness()
+        if (discovery != null) return
         discovery = object : NsdManager.DiscoveryListener {
             override fun onDiscoveryStarted(type: String) = Unit
             override fun onDiscoveryStopped(type: String) = Unit
-            override fun onStartDiscoveryFailed(type: String, code: Int) { discovery = null; error.value = "Discovery unavailable ($code)" }
+            override fun onStartDiscoveryFailed(type: String, code: Int) {
+                if (discovery === this) discovery = null
+                error.value = "Discovery unavailable ($code)"
+                // Right after a network change NSD may refuse to start; try again instead of staying blind.
+                scope.launch { delay(DISCOVERY_RETRY_MS); if (!closing && discovery == null) startDiscovery() }
+            }
             override fun onStopDiscoveryFailed(type: String, code: Int) = Unit
             override fun onServiceFound(info: NsdServiceInfo) {
                 nsd.resolveService(info, object : NsdManager.ResolveListener {
@@ -412,7 +459,8 @@ class HandoverController(private val service: MusicService) : Player.Listener {
                         if (!id.matches(Regex("[0-9a-f]{64}")) || id == localId) return
                         scope.launch {
                             val device = HandoverDevice(resolved.serviceName, address, resolved.port, id)
-                            found[id] = device; devices.value = found.values.toList()
+                            found[id] = device; dormant.remove(id); misses.remove(id)
+                            devices.value = found.values.toList()
                             if (!isTv && peers.isEmpty() && reconnectEnabled && !isolated && trust.contains(id) && preferences.getString("tvId", null) == id)
                                 connect(device, pair = false)
                         }
@@ -420,11 +468,111 @@ class HandoverController(private val service: MusicService) : Player.Listener {
                 })
             }
             override fun onServiceLost(info: NsdServiceInfo) {
-                // Keep identity-address hints for reconnect; trust is independent of NSD lifetime.
-                scope.launch { devices.value = devices.value.filterNot { it.name == info.serviceName } }
+                // Trust is independent of NSD lifetime, but the picker must only list devices that are really there.
+                scope.launch {
+                    val lost = (found.values + dormant.values).filter { it.name == info.serviceName }.map { it.id }
+                    lost.forEach { found.remove(it); dormant.remove(it); misses.remove(it) }
+                    devices.value = found.values.toList()
+                }
             }
         }.also { nsd.discoverServices(HANDOVER_SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, it) }
     }
+    private fun stopDiscovery() {
+        val old = discovery; discovery = null
+        old?.let { runCatching { nsd.stopServiceDiscovery(it) } }
+    }
+    private fun restartDiscovery() { stopDiscovery(); startDiscovery() }
+    /** Everything seen so far belongs to a network we may no longer be on. */
+    private fun forgetDevices() {
+        lanGeneration++
+        found.clear(); dormant.clear(); misses.clear()
+        devices.value = emptyList()
+    }
+
+    /** Wi-Fi/Ethernet are the only transports Connect runs on; follow them to notice leaving or switching LANs. */
+    @Suppress("DEPRECATION")
+    private fun watchLan() {
+        if (lanCallback != null || closing) return
+        runCatching {
+            // Seed with what is already up so registering does not look like a network change.
+            connectivity.allNetworks.forEach { network ->
+                val caps = connectivity.getNetworkCapabilities(network) ?: return@forEach
+                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET))
+                    lanNetworks.add(network)
+            }
+            settledNetworks = lanNetworks.toSet()
+            val request = NetworkRequest.Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                .addTransportType(NetworkCapabilities.TRANSPORT_ETHERNET)
+                .build()
+            val callback = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) { scope.launch { if (lanNetworks.add(network)) lanChanged() } }
+                override fun onLost(network: Network) { scope.launch { if (lanNetworks.remove(network)) lanChanged() } }
+            }
+            connectivity.registerNetworkCallback(request, callback)
+            lanCallback = callback
+        }
+    }
+    private fun lanChanged() {
+        lanJob?.cancel()
+        lanJob = scope.launch {
+            // Roaming and reconnecting produce bursts of events; act once the network has settled.
+            delay(LAN_SETTLE_MS)
+            val previous = settledNetworks
+            val current = lanNetworks.toSet()
+            if (current == previous) return@launch // A blip that came back on the same network.
+            settledNetworks = current
+            forgetDevices()
+            // A network we were using is gone (left home, Wi-Fi off, switched LAN): its sessions are dead.
+            if (current.isEmpty() || (previous - current).isNotEmpty()) dropLanSessions()
+            if (current.isEmpty()) stopDiscovery()
+            else {
+                reregisterNsd()
+                restartDiscovery()
+            }
+        }
+    }
+    /** Close live peers right away instead of waiting for the read timeout; reconnect logic then takes over. */
+    private fun dropLanSessions() {
+        if (closing) return
+        clientPeer?.close()
+        peers.values.toList().forEach { it.close() }
+        clearMesh()
+    }
+    /** NSD only reports changes; actively confirm that listed devices still answer. */
+    private fun startLiveness() {
+        if (livenessJob != null || closing) return
+        livenessJob = scope.launch {
+            while (isActive) {
+                delay(LIVENESS_INTERVAL_MS)
+                // A device we hold a live session with is reachable by definition.
+                val inSession = if (connected.value)
+                    setOfNotNull(hostId.takeIf { it.isNotEmpty() }, target?.id) + peers.keys + connectedDevices.value.map { it.id }
+                else emptySet()
+                val candidates = (found.values + dormant.values).filter { it.port > 0 && it.id !in inSession }
+                if (candidates.isEmpty()) continue
+                val generation = lanGeneration
+                val reachable = candidates.map { device -> async(Dispatchers.IO) { tcpReachable(device) } }.awaitAll()
+                if (generation != lanGeneration || closing) continue // The network changed while probing.
+                var changed = false
+                candidates.zip(reachable).forEach { (device, up) ->
+                    if (up) {
+                        misses.remove(device.id)
+                        if (dormant.remove(device.id) != null) { found[device.id] = device; changed = true }
+                    } else if (found.containsKey(device.id)) {
+                        val count = (misses[device.id] ?: 0) + 1
+                        misses[device.id] = count
+                        if (count >= LIVENESS_MISSES) { found.remove(device.id); dormant[device.id] = device; changed = true }
+                    }
+                }
+                if (changed) devices.value = found.values.toList()
+            }
+        }
+    }
+    private fun tcpReachable(device: HandoverDevice): Boolean = try {
+        java.net.Socket().use { it.connect(java.net.InetSocketAddress(device.host, device.port), LIVENESS_TIMEOUT_MS) }
+        true
+    } catch (_: java.io.IOException) { false }
     /** A user selection transfers playback; background reconnect only attaches to current state. */
     fun select(device: HandoverDevice) {
         if (!available()) return
@@ -1255,6 +1403,7 @@ class HandoverController(private val service: MusicService) : Player.Listener {
         runCatching { persistAuthority(true) }
         clearMesh()
         peers.values.toList().forEach { it.close() }; clientPeer?.close()
+        runCatching { lanCallback?.let { connectivity.unregisterNetworkCallback(it) } }; lanCallback = null
         runCatching { discovery?.let(nsd::stopServiceDiscovery) }
         runCatching { registration?.let(nsd::unregisterService) }
         runCatching { server?.close() }; scope.cancel()
