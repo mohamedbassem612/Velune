@@ -2,6 +2,10 @@
 cmake_minimum_required(VERSION 3.21)
 project(VeluneDesktop VERSION 0.3.0 LANGUAGES CXX)
 
+if(WIN32)
+    enable_language(RC)
+endif()
+
 # A release workflow passes the release tag without its leading "v".
 # Local and ordinary CI builds intentionally remain unversioned ("dev").
 set(VELUNE_RELEASE_VERSION "" CACHE STRING "Version baked into a release package")
@@ -63,11 +67,13 @@ qt_add_executable(velune
     src/DesktopUpdater.cpp
     src/DesktopUpdater.h
 )
+
 target_link_libraries(velune PRIVATE
     velune_core
     Qt6::Quick
     Qt6::QuickControls2
 )
+
 target_compile_definitions(velune PRIVATE
     VELUNE_VERSION="${VELUNE_RELEASE_VERSION}"
     VELUNE_HAS_RELEASE_VERSION=$<BOOL:${VELUNE_RELEASE_VERSION}>
@@ -75,6 +81,7 @@ target_compile_definitions(velune PRIVATE
 
 if(WIN32)
     target_sources(velune PRIVATE
+        src/velune.rc
         src/platform/WindowsMediaIntegration.h
         src/platform/WindowsMediaIntegration.cpp
     )
@@ -131,6 +138,7 @@ target_link_libraries(velune-login PRIVATE
     Qt6::QuickControls2
     Qt6::WebEngineQuick
 )
+
 qt_add_qml_module(velune-login
     URI VeluneLogin
     VERSION 1.0
