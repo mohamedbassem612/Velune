@@ -1,6 +1,6 @@
-#ifdef Q_OS_WIN
-
 #include "WindowsMediaIntegration.h"
+
+#ifdef Q_OS_WIN
 
 #include "DesktopController.h"
 
