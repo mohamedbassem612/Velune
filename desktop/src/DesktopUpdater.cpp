@@ -35,6 +35,22 @@ QString helperExecutableName()
 #endif
 }
 
+QString updaterMarkerPath(const QString &installationRoot)
+{
+    const QString normalizedRoot =
+        QDir::cleanPath(QFileInfo(installationRoot).absoluteFilePath());
+
+    const QByteArray digest =
+        QCryptographicHash::hash(normalizedRoot.toUtf8(),
+                                 QCryptographicHash::Sha256)
+            .toHex()
+            .left(16);
+
+    return QDir(QDir::tempPath()).filePath(
+        QStringLiteral("velune-updater-%1.lock")
+            .arg(QString::fromLatin1(digest)));
+}
+
 QUrl releaseDownloadUrl(const QString &tag, const QString &assetName)
 {
     return QUrl(QStringLiteral(
@@ -352,8 +368,6 @@ void DesktopUpdater::handleReleaseReply(QNetworkReply *reply)
     QString selectedTag;
     QString selectedVersion;
 
-    // GitHub returns releases in descending creation order. Select the
-    // first published stable release that contains this platform's manifest.
     const QJsonArray releases = document.array();
 
     for (const QJsonValue &value : releases) {
@@ -429,8 +443,6 @@ void DesktopUpdater::handleReleaseReply(QNetworkReply *reply)
 
     const QString expectedFullPackage = fullPackageAssetName();
 
-    // Keep the full package check even when a delta is available, because
-    // the updater must always have a valid fallback package.
     if (!releaseHasAsset(selectedRelease, expectedFullPackage)) {
         m_updateAvailable = false;
         setChecking(false);
@@ -569,8 +581,6 @@ void DesktopUpdater::handleManifestReply(QNetworkReply *reply)
         return;
     }
 
-    // Delta is preferred when the manifest declares the exact platform
-    // delta asset. If that download fails, the full package is attempted.
     if (!deltaName.isEmpty()) {
         m_usingDelta = true;
         m_selectedArchiveName = deltaName;
@@ -907,7 +917,6 @@ bool DesktopUpdater::verifyDownloadedArchive(
     if (!file.open(QIODevice::ReadOnly))
         return failVerification(QStringLiteral("Could not read archive"));
 
-    // Reject HTML error pages and other obvious non-archive responses.
     const QByteArray prefix = file.peek(512);
 
     if (prefix.left(14).compare(
@@ -970,7 +979,6 @@ void DesktopUpdater::installUpdate()
         return;
     }
 
-    // The manifest is already available; retry the selected package.
     requestArchive(m_archiveUrl);
 }
 
@@ -1008,6 +1016,8 @@ void DesktopUpdater::startHelper()
     const QString workingDirectory =
         QDir::cleanPath(QDir::currentPath());
 
+    const QString markerPath = updaterMarkerPath(root);
+
     QJsonArray restartArguments;
 
     const QStringList originalArguments =
@@ -1016,7 +1026,6 @@ void DesktopUpdater::startHelper()
     for (const QString &argument : originalArguments)
         restartArguments.append(argument);
 
-    // The helper expects a JSON string array, not Base64.
     const QString encodedRestartArguments =
         QString::fromUtf8(
             QJsonDocument(restartArguments).toJson(QJsonDocument::Compact));
@@ -1034,11 +1043,10 @@ void DesktopUpdater::startHelper()
         << QStringLiteral("--version") << m_latestVersion
         << QStringLiteral("--delta")
         << (m_usingDelta ? QStringLiteral("1") : QStringLiteral("0"))
+        << QStringLiteral("--marker") << markerPath
         << QStringLiteral("--restart-args")
         << encodedRestartArguments;
 
-    // Keep the temporary directory alive after this process exits. The helper
-    // reads the archive and manifest from it, and removes it after completion.
     m_workDirectory.setAutoRemove(false);
 
     qint64 helperPid = 0;
@@ -1057,9 +1065,6 @@ void DesktopUpdater::startHelper()
         "Update helper started. Velune is restarting to install the update…"));
 
     emit changed();
-
-    // DesktopController connects this signal to QCoreApplication::exit(43).
-    // main.cpp treats 43 as a normal updater handoff, not a backup restore.
     emit restartRequested();
 }
 
