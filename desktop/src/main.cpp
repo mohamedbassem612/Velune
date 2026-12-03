@@ -1,4 +1,10 @@
 #include "DesktopController.h"
+
+#ifdef Q_OS_WIN
+#include "platform/WindowsMediaIntegration.h"
+#include <QQuickWindow>
+#include <memory>
+#endif
 #include <QCommandLineParser>
 #include <QDir>
 #include <QFontDatabase>
@@ -69,6 +75,20 @@ int main(int argc, char **argv) {
         engine.load(QUrl("qrc:/Velune/qml/Main.qml"));
         if (engine.rootObjects().isEmpty())
             return 1;
+
+#ifdef Q_OS_WIN
+        std::unique_ptr<WindowsMediaIntegration> windowsMedia;
+
+        if (auto *window =
+                qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst())) {
+            window->winId();
+
+            windowsMedia = std::make_unique<WindowsMediaIntegration>(
+                window,
+                &backend);
+        }
+#endif
+
         result = app.exec();
     }
     if (result == 42) {

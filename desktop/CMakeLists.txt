@@ -69,6 +69,24 @@ target_compile_definitions(velune PRIVATE
     VELUNE_HAS_RELEASE_VERSION=$<BOOL:${VELUNE_RELEASE_VERSION}>
 )
 
+if(WIN32)
+    target_sources(velune PRIVATE
+        src/platform/WindowsMediaIntegration.h
+        src/platform/WindowsMediaIntegration.cpp
+    )
+
+    target_link_libraries(velune PRIVATE
+        ole32
+        shell32
+        runtimeobject
+    )
+
+    target_compile_definitions(velune PRIVATE
+        WINVER=0x0A00
+        _WIN32_WINNT=0x0A00
+    )
+endif()
+
 # Separate process: the GUI starts this after it exits. Keep it a console
 # executable so failures can be diagnosed in CI and updater logs.
 add_executable(velune-updater-helper
