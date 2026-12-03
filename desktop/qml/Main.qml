@@ -11,7 +11,7 @@ ApplicationWindow {
     minimumWidth: 640
     minimumHeight: 440
     color: "#050505"
-    title: "Velune"
+    title: (song.title || "").trim() || "Velune"
     flags: Qt.Window | Qt.FramelessWindowHint
     palette.window: "#111111"
     palette.windowText: "#eeeeee"
