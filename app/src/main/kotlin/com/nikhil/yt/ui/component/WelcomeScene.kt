@@ -52,6 +52,9 @@ private val WhatsNewContent: Map<String, List<String>> = mapOf(
     "1.4.18" to listOf(
         "Control playback with your keyboard's media keys and Windows lock-screen media controls.",
         "Play, pause, and skip tracks directly from the Windows taskbar thumbnail controls."
+    ),
+    "1.4.22" to listOf(
+        "Fixed Connect showing devices that are no longer there: a device that turns off or leaves the network now disappears from the list on its own."
     )
 )
 
