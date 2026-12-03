@@ -48,6 +48,9 @@ private val WhatsNewContent: Map<String, List<String>> = mapOf(
     "1.4.17" to listOf(
         "Songs saved before a reinstall show up in your downloads again",
         "One permission tap restores old songs: no more delete prompts"
+    ),
+    "1.4.18" to listOf(
+        "No changes in this release"
     )
 )
 
