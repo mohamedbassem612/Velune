@@ -367,6 +367,8 @@ void DesktopUpdater::handleReleaseReply(QNetworkReply *reply)
     QJsonObject selectedRelease;
     QString selectedTag;
     QString selectedVersion;
+    QVersionNumber selectedVersionNumber;
+    bool selectedIsDesktopTag = false;
 
     const QJsonArray releases = document.array();
 
@@ -392,10 +394,24 @@ void DesktopUpdater::handleReleaseReply(QNetworkReply *reply)
         if (!releaseHasAsset(release, expectedManifest))
             continue;
 
-        selectedRelease = release;
-        selectedTag = tag;
-        selectedVersion = version;
-        break;
+        const QVersionNumber versionNumber =
+            QVersionNumber::fromString(version);
+
+        const bool isDesktopTag =
+            tag.startsWith(QStringLiteral("desktop-v"));
+
+        const int comparison =
+            QVersionNumber::compare(versionNumber, selectedVersionNumber);
+
+        if (selectedRelease.isEmpty() ||
+            comparison > 0 ||
+            (comparison == 0 && isDesktopTag && !selectedIsDesktopTag)) {
+            selectedRelease = release;
+            selectedTag = tag;
+            selectedVersion = version;
+            selectedVersionNumber = versionNumber;
+            selectedIsDesktopTag = isDesktopTag;
+        }
     }
 
     if (selectedTag.isEmpty()) {
