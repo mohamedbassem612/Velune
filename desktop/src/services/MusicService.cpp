@@ -20,6 +20,191 @@
 #include <cmath>
 #include <functional>
 namespace velune {
+namespace {
+const QString kSongsParams = QStringLiteral("EgWKAQIIAWoMEA4QChADEAQQCRAF");
+const QString kAlbumsParams = QStringLiteral("EgWKAQIYAWoMEA4QChADEAQQCRAF");
+const QString kArtistsParams = QStringLiteral("EgWKAQIgAWoMEA4QChADEAQQCRAF");
+const QString kFeaturedPlaylistsParams = QStringLiteral("EgeKAQQoADgBagwQDhAKEAMQBBAJEAU%3D");
+const QString kCommunityPlaylistsParams = QStringLiteral("EgeKAQQoAEABagwQDhAKEAMQBBAJEAU%3D");
+QString rendererText(const QJsonValue &value)
+{
+    if (value.isString())
+        return value.toString();
+    const auto object = value.toObject();
+    if (object.contains("simpleText"))
+        return object["simpleText"].toString();
+    QString result;
+    for (const auto &run : object["runs"].toArray()) {
+        if (!result.isEmpty())
+            result += ' ';
+        result += run.toObject()["text"].toString();
+    }
+    return result.trimmed();
+}
+QString rendererBrowseId(const QJsonObject &object)
+{
+    const auto endpoint = object["navigationEndpoint"].toObject();
+    const auto browse = endpoint["browseEndpoint"].toObject();
+    return browse["browseId"].toString();
+}
+QString rendererVideoId(const QJsonObject &object)
+{
+    const auto endpoint = object["navigationEndpoint"].toObject();
+    const auto watch = endpoint["watchEndpoint"].toObject();
+    return watch["videoId"].toString();
+}
+QString rendererTitle(const QJsonObject &object)
+{
+    const auto columns = object["flexColumns"].toArray();
+    if (!columns.isEmpty()) {
+        const auto renderer = columns.first().toObject()["musicResponsiveListItemFlexColumnRenderer"].toObject();
+        return rendererText(renderer["text"]);
+    }
+    return rendererText(object["title"]);
+}
+QString rendererSubtitle(const QJsonObject &object)
+{
+    const auto columns = object["flexColumns"].toArray();
+    QStringList parts;
+    for (qsizetype i = 1; i < columns.size(); ++i) {
+        const auto renderer = columns[i].toObject()["musicResponsiveListItemFlexColumnRenderer"].toObject();
+        const auto text = rendererText(renderer["text"]);
+        if (!text.isEmpty())
+            parts.append(text);
+    }
+    return parts.join(" • ");
+}
+QString rendererThumbnail(const QJsonObject &object)
+{
+    QJsonObject thumbnails;
+    const auto thumbnail = object["thumbnail"].toObject();
+    if (thumbnail.contains("musicThumbnailRenderer")) {
+        thumbnails = thumbnail["musicThumbnailRenderer"].toObject()["thumbnail"].toObject();
+    } else {
+        thumbnails = thumbnail;
+    }
+    const auto list = thumbnails["thumbnails"].toArray();
+    if (list.isEmpty())
+        return {};
+    return list.last().toObject()["url"].toString();
+}
+QString classifyRenderer(const QJsonObject &object)
+{
+    const auto videoId = rendererVideoId(object);
+    if (!videoId.isEmpty())
+        return "song";
+    const auto browseId = rendererBrowseId(object);
+    if (browseId.startsWith("UC"))
+        return "artist";
+    if (browseId.startsWith("VL") || browseId.startsWith("PL") || browseId.startsWith("MPRE")) {
+        const auto subtitle = rendererSubtitle(object).toLower();
+        if (subtitle.contains("album") || subtitle.contains("single"))
+            return "album";
+        return "playlist";
+    }
+    return {};
+}
+QJsonObject parseGroupedRenderer(const QJsonObject &object)
+{
+    const auto title = rendererTitle(object);
+    const auto kind = classifyRenderer(object);
+    if (title.isEmpty() || kind.isEmpty())
+        return {};
+    const auto browseId = rendererBrowseId(object);
+    const auto videoId = rendererVideoId(object);
+    QString id = videoId;
+    if (id.isEmpty())
+        id = browseId;
+    if (id.isEmpty())
+        return {};
+    QJsonObject item{
+        {"id", id},
+        {"title", title},
+        {"kind", kind},
+        {"thumbnail", rendererThumbnail(object)},
+        {"subtitle", rendererSubtitle(object)}
+    };
+    if (!browseId.isEmpty())
+        item["browseId"] = browseId;
+    if (!videoId.isEmpty())
+        item["videoId"] = videoId;
+    return item;
+}
+void collectGroupedRenderers(const QJsonValue &value, QJsonArray &items, QSet<QString> &seen)
+{
+    if (value.isArray()) {
+        for (const auto &child : value.toArray())
+            collectGroupedRenderers(child, items, seen);
+        return;
+    }
+    if (!value.isObject())
+        return;
+    const auto object = value.toObject();
+    if (object.contains("musicResponsiveListItemRenderer")) {
+        const auto item = parseGroupedRenderer(object["musicResponsiveListItemRenderer"].toObject());
+        const auto id = item["id"].toString();
+        if (!id.isEmpty() && !seen.contains(id)) {
+            seen.insert(id);
+            items.append(item);
+        }
+    }
+    for (auto it = object.begin(); it != object.end(); ++it)
+        collectGroupedRenderers(it.value(), items, seen);
+}
+QString findContinuation(const QJsonValue &value)
+{
+    if (value.isArray()) {
+        for (const auto &child : value.toArray()) {
+            const auto token = findContinuation(child);
+            if (!token.isEmpty())
+                return token;
+        }
+        return {};
+    }
+    if (!value.isObject())
+        return {};
+    const auto object = value.toObject();
+    if (object.contains("nextContinuationData"))
+        return object["nextContinuationData"].toObject()["continuation"].toString();
+    if (object.contains("continuationCommand"))
+        return object["continuationCommand"].toObject()["token"].toString();
+    for (auto it = object.begin(); it != object.end(); ++it) {
+        const auto token = findContinuation(it.value());
+        if (!token.isEmpty())
+            return token;
+    }
+    return {};
+}
+QJsonObject parseGroupedResponse(const QJsonObject &response, const QString &requestedKind)
+{
+    QJsonArray items;
+    QSet<QString> seen;
+    collectGroupedRenderers(response, items, seen);
+    QJsonArray filtered;
+    for (const auto &value : items) {
+        const auto item = value.toObject();
+        if (requestedKind.isEmpty() || item["kind"].toString() == requestedKind)
+            filtered.append(item);
+    }
+    return {
+        {"items", filtered},
+        {"continuation", findContinuation(response)}
+    };
+}
+QString paramsForKind(const QString &kind)
+{
+    if (kind == "songs")
+        return kSongsParams;
+    if (kind == "artists")
+        return kArtistsParams;
+    if (kind == "albums")
+        return kAlbumsParams;
+    if (kind == "playlists")
+        return kFeaturedPlaylistsParams;
+    return {};
+}
+} // namespace
+
 static QString textOf(QJsonObject o) {
     if (o["simpleText"].isString())
         return o["simpleText"].toString();
@@ -751,6 +936,157 @@ void MusicService::playBrowse(QString browseId, QString playlistId) {
         else
             play(tracks);
     });
+}
+QJsonObject MusicService::groupedSearchState() const
+{
+    const auto songs = groupedSearchKinds.value("songs");
+    const auto artists = groupedSearchKinds.value("artists");
+    const auto albums = groupedSearchKinds.value("albums");
+    const auto playlists = groupedSearchKinds.value("playlists");
+    return {
+        {"query", groupedSearchQuery},
+        {"top", groupedSearchTop},
+        {"songs", songs.items},
+        {"artists", artists.items},
+        {"albums", albums.items},
+        {"playlists", playlists.items},
+        {"songsContinuation", songs.continuation},
+        {"artistsContinuation", artists.continuation},
+        {"albumsContinuation", albums.continuation},
+        {"playlistsContinuation", playlists.continuation},
+        {"songsBusy", songs.busy},
+        {"artistsBusy", artists.busy},
+        {"albumsBusy", albums.busy},
+        {"playlistsBusy", playlists.busy},
+        {"busy", songs.busy || artists.busy || albums.busy || playlists.busy}
+    };
+}
+void MusicService::publishGroupedSearch()
+{
+    emit groupedSearchChanged(groupedSearchState());
+}
+void MusicService::cancelGroupedSearch()
+{
+    ++groupedSearchGeneration;
+    for (auto it = groupedSearchKinds.begin(); it != groupedSearchKinds.end(); ++it)
+        it->busy = false;
+    publishGroupedSearch();
+}
+void MusicService::searchGrouped(const QString &query)
+{
+    const auto cleaned = query.trimmed();
+    if (cleaned.isEmpty()) {
+        cancelGroupedSearch();
+        groupedSearchQuery.clear();
+        groupedSearchTop = {};
+        groupedSearchKinds.clear();
+        publishGroupedSearch();
+        return;
+    }
+    const auto cacheKey = cleaned.toCaseFolded();
+    const auto cached = groupedSearchCache.value(cacheKey);
+    if (cached.expiresAt.isValid() && cached.expiresAt > QDateTime::currentDateTimeUtc()) {
+        groupedSearchQuery = cleaned;
+        const auto state = cached.state;
+        groupedSearchTop = state["top"].toObject();
+        groupedSearchKinds.clear();
+        for (const auto &kind : {QStringLiteral("songs"), QStringLiteral("artists"), QStringLiteral("albums"), QStringLiteral("playlists")}) {
+            GroupedSearchKind entry;
+            entry.items = state[kind].toArray();
+            entry.continuation = state[kind + "Continuation"].toString();
+            groupedSearchKinds.insert(kind, entry);
+        }
+        publishGroupedSearch();
+        return;
+    }
+    ++groupedSearchGeneration;
+    groupedSearchQuery = cleaned;
+    groupedSearchTop = {};
+    groupedSearchKinds.clear();
+    for (const auto &kind : {QStringLiteral("songs"), QStringLiteral("artists"), QStringLiteral("albums"), QStringLiteral("playlists")}) {
+        GroupedSearchKind entry;
+        entry.busy = true;
+        groupedSearchKinds.insert(kind, entry);
+    }
+    publishGroupedSearch();
+    requestGroupedKind(cleaned, "songs", false);
+    requestGroupedKind(cleaned, "artists", false);
+    requestGroupedKind(cleaned, "albums", false);
+    requestGroupedKind(cleaned, "playlists", false);
+    const auto generation = groupedSearchGeneration;
+    QJsonObject body{
+        {"query", cleaned}
+    };
+    post("search", body, [this, generation](QJsonObject response) {
+        if (generation != groupedSearchGeneration)
+            return;
+        QJsonArray candidates;
+        QSet<QString> seen;
+        collectGroupedRenderers(response, candidates, seen);
+        QJsonObject top;
+        if (!candidates.isEmpty())
+            top = candidates.first().toObject();
+        groupedSearchTop = top;
+        publishGroupedSearch();
+    });
+}
+void MusicService::requestGroupedKind(const QString &query, const QString &kind, bool continuation)
+{
+    if (!groupedSearchKinds.contains(kind))
+        return;
+    auto entry = groupedSearchKinds.value(kind);
+    if (continuation && (entry.continuation.isEmpty() || entry.busy || entry.done))
+        return;
+    const auto generation = groupedSearchGeneration;
+    entry.busy = true;
+    groupedSearchKinds.insert(kind, entry);
+    publishGroupedSearch();
+    QJsonObject body{
+        {"query", query}
+    };
+    if (continuation) {
+        body["_continuation"] = entry.continuation;
+    } else {
+        body["params"] = paramsForKind(kind);
+    }
+    post("search", body, [this, generation, kind, continuation](QJsonObject response) {
+        if (generation != groupedSearchGeneration)
+            return;
+        auto entry = groupedSearchKinds.value(kind);
+        const QString rendererKind = kind == "songs" ? "song" : kind == "artists" ? "artist" : kind == "albums" ? "album" : "playlist";
+        const auto parsed = parseGroupedResponse(response, rendererKind);
+        QSet<QString> seen;
+        for (const auto &value : entry.items)
+            seen.insert(value.toObject()["id"].toString());
+        for (const auto &value : parsed["items"].toArray()) {
+            const auto item = value.toObject();
+            const auto id = item["id"].toString();
+            if (id.isEmpty() || seen.contains(id))
+                continue;
+            seen.insert(id);
+            entry.items.append(item);
+        }
+        entry.continuation = parsed["continuation"].toString();
+        entry.busy = false;
+        entry.done = entry.continuation.isEmpty();
+        groupedSearchKinds.insert(kind, entry);
+        publishGroupedSearch();
+        bool anyBusy = false;
+        for (const auto &key : {QStringLiteral("songs"), QStringLiteral("artists"), QStringLiteral("albums"), QStringLiteral("playlists")})
+            anyBusy |= groupedSearchKinds.value(key).busy;
+        if (!anyBusy) {
+            GroupedSearchCacheEntry cached;
+            cached.state = groupedSearchState();
+            cached.expiresAt = QDateTime::currentDateTimeUtc().addSecs(10 * 60);
+            groupedSearchCache.insert(groupedSearchQuery.toCaseFolded(), cached);
+        }
+    });
+}
+void MusicService::searchGroupedMore(const QString &kind)
+{
+    if (kind != "songs" && kind != "artists" && kind != "albums" && kind != "playlists")
+        return;
+    requestGroupedKind(groupedSearchQuery, kind, true);
 }
 void MusicService::cancelSearch() {
     searchEngine.cancel();

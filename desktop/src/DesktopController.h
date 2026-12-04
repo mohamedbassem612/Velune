@@ -61,6 +61,11 @@ class DesktopController : public QObject {
     QNetworkReply *lyricsReply = nullptr;
     void loadLyrics();
     void search();
+    void updateGroupedSearchView(const QJsonObject &state);
+    void runGroupedSearch();
+    QJsonObject groupedTopResult;
+    QJsonArray groupedDisplaySongs, groupedDisplayArtists, groupedDisplayAlbums, groupedDisplayPlaylists;
+    QString groupedFilter = "all", groupedVisibleKind;
     void open(QJsonObject);
     QList<Track> tracks(QJsonArray) const;
 };

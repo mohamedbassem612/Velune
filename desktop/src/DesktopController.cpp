@@ -217,6 +217,8 @@ connect(music, &MusicService::newReleasesReady, this,
             view["newReleases"] = decoratedReleases;
             emit changed();
         });
+connect(music, &MusicService::groupedSearchChanged, this,
+        [this](QJsonObject state) { updateGroupedSearchView(state); });
 connect(music, &MusicService::artistPageReady, this,
         [this](QString browseId, QJsonObject page) {
             // Ignore results belonging to an artist that is no longer open.
@@ -412,6 +414,39 @@ qreal DesktopController::playbackPosition() const {
     }
     return position;
 }
+void DesktopController::updateGroupedSearchView(const QJsonObject &state)
+{
+    groupedTopResult = state["top"].toObject();
+    groupedDisplaySongs = decorate(state["songs"].toArray());
+    groupedDisplayArtists = decorate(state["artists"].toArray());
+    groupedDisplayAlbums = decorate(state["albums"].toArray());
+    groupedDisplayPlaylists = decorate(state["playlists"].toArray());
+    view["groupedTop"] = groupedTopResult;
+    view["groupedSongs"] = groupedDisplaySongs;
+    view["groupedArtists"] = groupedDisplayArtists;
+    view["groupedAlbums"] = groupedDisplayAlbums;
+    view["groupedPlaylists"] = groupedDisplayPlaylists;
+    view["groupedSongsContinuation"] = state["songsContinuation"];
+    view["groupedArtistsContinuation"] = state["artistsContinuation"];
+    view["groupedAlbumsContinuation"] = state["albumsContinuation"];
+    view["groupedPlaylistsContinuation"] = state["playlistsContinuation"];
+    view["groupedSongsBusy"] = state["songsBusy"];
+    view["groupedArtistsBusy"] = state["artistsBusy"];
+    view["groupedAlbumsBusy"] = state["albumsBusy"];
+    view["groupedPlaylistsBusy"] = state["playlistsBusy"];
+    view["groupedSearchBusy"] = state["busy"];
+    emit changed();
+}
+void DesktopController::runGroupedSearch()
+{
+    if (source != "online") {
+        music->cancelGroupedSearch();
+        search();
+        return;
+    }
+    music->cancelSearch();
+    music->searchGrouped(query);
+}
 void DesktopController::search() {
     if (source == "online")
         music->searchSystem()->search(query, filter);
@@ -523,7 +558,16 @@ void DesktopController::action(QString name, QVariantMap args) {
         query = a["query"].toString(query);
         filter = a["filter"].toString(filter);
         source = a["source"].toString(source);
-        search();
+        groupedFilter = "all";
+        groupedVisibleKind.clear();
+        view["groupedFilter"] = groupedFilter;
+        view["groupedVisibleKind"] = QString{};
+        if (source == "online")
+            runGroupedSearch();
+        else {
+            music->cancelGroupedSearch();
+            search();
+        }
     } else if (name == "suggest")
         music->suggest(a["query"].toString());
     else if (name == "moodCategory") {
@@ -542,6 +586,35 @@ void DesktopController::action(QString name, QVariantMap args) {
         music->cancelMoodCategory();
         view["moodCategory"] = QJsonObject{};
         emit changed();
+    }
+    else if (name == "groupedFilter") {
+        groupedFilter = a["filter"].toString("all");
+        if (groupedFilter == "all" || groupedFilter == "songs" || groupedFilter == "artists" || groupedFilter == "albums" || groupedFilter == "playlists") {
+            groupedVisibleKind = groupedFilter == "all" ? QString{} : groupedFilter;
+            view["groupedFilter"] = groupedFilter;
+            view["groupedVisibleKind"] = groupedVisibleKind;
+            emit changed();
+        }
+    }
+    else if (name == "groupedShowAll") {
+        const auto kind = a["kind"].toString();
+        if (kind == "songs" || kind == "artists" || kind == "albums" || kind == "playlists") {
+            groupedVisibleKind = kind;
+            view["groupedVisibleKind"] = kind;
+            emit changed();
+        }
+    }
+    else if (name == "groupedShowSections") {
+        groupedVisibleKind.clear();
+        view["groupedVisibleKind"] = QString{};
+        emit changed();
+    }
+    else if (name == "groupedMore") {
+        const auto kind = a["kind"].toString();
+        if (source == "online")
+            music->searchGroupedMore(kind);
+        else
+            music->searchSystem()->loadMore();
     }
     else if (name == "more")
         music->searchSystem()->loadMore();

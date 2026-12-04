@@ -49,6 +49,124 @@ ColumnLayout {
         }
         return "#292929"
     }
+    readonly property bool grouped: searchSource.currentValue === "online"
+    component GroupSection: ColumnLayout {
+        id: sec
+        property string heading: ""
+        property string kindKey: ""
+        property var items: []
+        property bool busy: false
+        property bool hasMore: false
+        property bool single: false
+        readonly property int shown: single ? items.length : Math.min(items.length, kindKey === "songs" ? 4 : 5)
+        Layout.fillWidth: true
+        spacing: 8
+        visible: items.length > 0 || busy
+        RowLayout {
+            Layout.fillWidth: true
+            Text {
+                Layout.fillWidth: true
+                text: sec.heading
+                color: "white"
+                font.pixelSize: 21
+                font.weight: Font.Bold
+            }
+            ActionButton {
+                visible: !sec.single && sec.items.length > sec.shown
+                text: "Show all"
+                onClicked: backend.action("groupedShowAll", { "kind": sec.kindKey })
+            }
+        }
+        Repeater {
+            model: sec.items.slice(0, sec.shown)
+            delegate: Loader {
+                required property var modelData
+                required property int index
+                Layout.fillWidth: true
+                sourceComponent: sec.kindKey === "songs" ? songRow : mediaRow
+                onLoaded: {
+                    item.entry = modelData || ({})
+                    item.idx = index
+                }
+            }
+        }
+        Text {
+            visible: sec.busy && sec.items.length === 0
+            text: "Loading…"
+            color: "#777777"
+            font.pixelSize: 14
+        }
+        ActionButton {
+            visible: sec.single && sec.hasMore
+            text: sec.busy ? "Loading…" : "Load more"
+            onClicked: backend.action("groupedMore", { "kind": sec.kindKey })
+        }
+    }
+    Component {
+        id: songRow
+        TrackRow {
+            property int idx: 0
+            width: parent ? parent.width : 400
+            number: idx
+            onActivated: page.openItem(entry)
+            onMenuRequested: page.menuItem(entry)
+        }
+    }
+    Component {
+        id: mediaRow
+        Rectangle {
+            id: mrow
+            property var entry: ({})
+            property int idx: 0
+            width: parent ? parent.width : 400
+            implicitHeight: 62
+            radius: 10
+            color: mouse.containsMouse ? "#1f1f1f" : "transparent"
+            RowLayout {
+                anchors.fill: parent
+                anchors.margins: 6
+                spacing: 12
+                Rectangle {
+                    Layout.preferredWidth: 50
+                    Layout.preferredHeight: 50
+                    radius: mrow.entry.kind === "artist" ? 25 : 6
+                    color: "#292929"
+                    clip: true
+                    Image {
+                        anchors.fill: parent
+                        source: mrow.entry.thumbnail || ""
+                        fillMode: Image.PreserveAspectCrop
+                        asynchronous: true
+                    }
+                }
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 2
+                    Text {
+                        Layout.fillWidth: true
+                        text: mrow.entry.title || ""
+                        color: "white"
+                        font.pixelSize: 15
+                        elide: Text.ElideRight
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        text: mrow.entry.subtitle || ""
+                        color: "#9a9a9a"
+                        font.pixelSize: 12
+                        elide: Text.ElideRight
+                    }
+                }
+            }
+            MouseArea {
+                id: mouse
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: page.openItem(mrow.entry)
+            }
+        }
+    }
     spacing: 16
     Text {
         text: "Search"
@@ -97,6 +215,7 @@ ColumnLayout {
         Layout.fillWidth: true
         ComboBox {
             id: searchFilter
+            visible: !page.grouped
             popup.scale: page.uiScale
             popup.transformOrigin: Popup.TopLeft
             textRole: "label"
@@ -366,12 +485,108 @@ ColumnLayout {
             ScrollBar.vertical: ScrollBar {}
         }
     }
+    ScrollView {
+        id: groupedView
+        Layout.fillWidth: true
+        Layout.fillHeight: true
+        clip: true
+        visible: searchField.text.trim().length > 0 &&
+                 !page.categoryOpen && page.grouped
+        ScrollBar.vertical.policy: ScrollBar.AsNeeded
+        ColumnLayout {
+            width: groupedView.availableWidth
+            spacing: 18
+            Flow {
+                Layout.fillWidth: true
+                spacing: 8
+                Repeater {
+                    model: [
+                        { "label": "All", "value": "all" },
+                        { "label": "Songs", "value": "songs" },
+                        { "label": "Artists", "value": "artists" },
+                        { "label": "Albums", "value": "albums" },
+                        { "label": "Playlists", "value": "playlists" }
+                    ]
+                    delegate: ActionButton {
+                        required property var modelData
+                        text: modelData.label
+                        primary: (page.st.groupedFilter || "all") === modelData.value
+                        onClicked: backend.action("groupedFilter", { "filter": modelData.value })
+                    }
+                }
+            }
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                visible: !page.st.groupedVisibleKind && !!page.st.groupedTop && !!page.st.groupedTop.title
+                Text {
+                    text: "Top result"
+                    color: "white"
+                    font.pixelSize: 21
+                    font.weight: Font.Bold
+                }
+                Loader {
+                    id: topLoader
+                    Layout.fillWidth: true
+                    sourceComponent: (page.st.groupedTop || {}).kind === "song" ? songRow : mediaRow
+                    Binding {
+                        target: topLoader.item
+                        property: "entry"
+                        value: page.st.groupedTop || ({})
+                        when: topLoader.item !== null
+                    }
+                }
+            }
+            GroupSection {
+                heading: "Songs"
+                kindKey: "songs"
+                items: page.st.groupedSongs || []
+                busy: !!page.st.groupedSongsBusy
+                hasMore: !!page.st.groupedSongsContinuation
+                single: page.st.groupedVisibleKind === "songs"
+                visible: (!page.st.groupedVisibleKind || single) && (items.length > 0 || busy)
+            }
+            GroupSection {
+                heading: "Artists"
+                kindKey: "artists"
+                items: page.st.groupedArtists || []
+                busy: !!page.st.groupedArtistsBusy
+                hasMore: !!page.st.groupedArtistsContinuation
+                single: page.st.groupedVisibleKind === "artists"
+                visible: (!page.st.groupedVisibleKind || single) && (items.length > 0 || busy)
+            }
+            GroupSection {
+                heading: "Albums"
+                kindKey: "albums"
+                items: page.st.groupedAlbums || []
+                busy: !!page.st.groupedAlbumsBusy
+                hasMore: !!page.st.groupedAlbumsContinuation
+                single: page.st.groupedVisibleKind === "albums"
+                visible: (!page.st.groupedVisibleKind || single) && (items.length > 0 || busy)
+            }
+            GroupSection {
+                heading: "Playlists"
+                kindKey: "playlists"
+                items: page.st.groupedPlaylists || []
+                busy: !!page.st.groupedPlaylistsBusy
+                hasMore: !!page.st.groupedPlaylistsContinuation
+                single: page.st.groupedVisibleKind === "playlists"
+                visible: (!page.st.groupedVisibleKind || single) && (items.length > 0 || busy)
+            }
+            Text {
+                visible: !page.st.groupedSearchBusy && !(page.st.groupedSongs || []).length && !(page.st.groupedArtists || []).length && !(page.st.groupedAlbums || []).length && !(page.st.groupedPlaylists || []).length
+                text: "No results"
+                color: "#777777"
+            }
+            Item { implicitHeight: 15 }
+        }
+    }
     ListView {
         id: searchResults
         Layout.fillWidth: true
         Layout.fillHeight: true
         visible: searchField.text.trim().length > 0 &&
-                 !page.categoryOpen
+                 !page.categoryOpen && !page.grouped
         clip: true
         model: page.st.results || []
         spacing: 4
