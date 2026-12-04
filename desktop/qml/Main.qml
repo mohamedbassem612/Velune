@@ -1282,109 +1282,29 @@ ApplicationWindow {
                 root.pendingDownloads = [];
             }
         }
-        Menu {
+        TrackContextMenu {
             id: trackMenu
-            parent: Overlay.overlay
-            scale: root.uiScale
-            transformOrigin: Popup.TopLeft
-            MenuItem {
-                text: "Play"
-                onTriggered: root.openItem(root.selectedItem)
+
+            uiScale: root.uiScale
+            selectedItem: root.selectedItem
+            selectedQueue: root.selectedQueue
+            st: root.st
+            pb: root.pb
+
+            openItemHandler: function(item) {
+                root.openItem(item);
             }
-            MenuItem {
-                text: root.selectedItem.liked ? "Remove like" : "Like"
-                visible: !root.selectedItem.kind || root.selectedItem.kind === "song"
-                onTriggered: backend.action("like", {
-                        "item": root.selectedItem
-                    })
+
+            downloadItemsHandler: function(items) {
+                root.downloadItems(items);
             }
-            MenuItem {
-                text: "Play next"
-                onTriggered: backend.action("command", {
-                        "name": "playNext",
-                        "queue": [root.selectedItem]
-                    })
-            }
-            MenuItem {
-                text: "Add to queue"
-                onTriggered: backend.action("command", {
-                        "name": "append",
-                        "queue": [root.selectedItem]
-                    })
-            }
-            MenuItem {
-                text: root.selectedItem.downloaded ? "Downloaded" : "Download MP3"
-                visible: !root.selectedItem.kind || root.selectedItem.kind === "song"
-                enabled: !root.selectedItem.downloaded
-                onTriggered: root.downloadItems([root.selectedItem])
-            }
-            MenuItem {
-                text: "Start radio"
-                onTriggered: backend.action("radio", {
-                        "item": root.selectedItem
-                    })
-            }
-            MenuItem {
-                text: "Add to playlist…"
-                onTriggered: addPlaylist.open()
-            }
-            MenuItem {
-                text: "Bookmark collection"
-                visible: !!root.selectedItem.kind && root.selectedItem.kind !== "song"
-                onTriggered: backend.action("bookmark", {
-                        "item": root.selectedItem
-                    })
-            }
-            MenuItem {
-                text: "Rename playlist…"
-                visible: root.selectedItem.kind === "playlist"
-                onTriggered: {
-                    playlistTitle.text = root.selectedItem.title || "";
-                    playlistEditor.open();
-                }
-            }
-            MenuItem {
-                text: "Edit tags…"
-                visible: root.selectedItem.kind === "playlist"
-                onTriggered: {
-                    tagText.text = (root.selectedItem.tags || []).join(", ");
-                    tagEditor.open();
-                }
-            }
-            MenuItem {
-                text: "Delete playlist"
-                visible: root.selectedItem.kind === "playlist"
-                onTriggered: backend.action("playlistDelete", {
-                        "id": root.selectedItem.id
-                    })
-            }
-            MenuItem {
-                text: "Remove from queue"
-                visible: root.selectedQueue >= 0
-                onTriggered: backend.action("command", {
-                        "name": "remove",
-                        "from": root.selectedQueue,
-                        "to": root.selectedQueue + 1
-                    })
-            }
-            MenuItem {
-                text: "Move up in queue"
-                visible: root.selectedQueue > 0
-                onTriggered: backend.action("command", {
-                        "name": "move",
-                        "from": root.selectedQueue,
-                        "to": root.selectedQueue - 1
-                    })
-            }
-            MenuItem {
-                text: "Move down in queue"
-                visible: root.selectedQueue >= 0
-                onTriggered: backend.action("command", {
-                        "name": "move",
-                        "from": root.selectedQueue,
-                        "to": root.selectedQueue + 1
-                    })
-            }
+
+            addPlaylistDialog: appDialogs.addPlaylist
+            playlistEditorDialog: appDialogs.playlistEditor
+            tagEditorDialog: appDialogs.tagEditor
+
+            playlistTitleField: appDialogs.playlistTitleField
+            tagTextField: appDialogs.tagTextField
         }
         component QueueTrack: Rectangle {
             id: queueTrack

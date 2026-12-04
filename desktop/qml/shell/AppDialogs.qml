@@ -36,6 +36,7 @@ Item {
     property alias tagEditor: tagEditorDialog
     property alias addPlaylist: addPlaylistDialog
     property alias playlistTitleField: playlistTitle
+    property alias tagTextField: tagText
 
     FileDialog {
         id: backupSaveDialog
