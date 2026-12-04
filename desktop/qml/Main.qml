@@ -290,7 +290,9 @@ ApplicationWindow {
 
         ArtistPage {
             artist: root.artistItem
-            collectionItems: root.collectionItems
+            collectionItems: (root.st.artistPage && root.st.artistPage.popularSongs) || []
+            albums: ((root.st.artistPage && root.st.artistPage.albums) || []).concat((root.st.artistPage && root.st.artistPage.singles) || [])
+            related: (root.st.artistPage && root.st.artistPage.relatedArtists) || []
             playItems: function(items, index) { root.playItems(items, index) }
             menuItem: function(item) { root.menuItem(item) }
             openItem: function(item) { root.openItem(item) }

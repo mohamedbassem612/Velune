@@ -18,7 +18,7 @@ Item {
     property var navigate: null
 
     readonly property string artistName:
-        artist && artist.name ? String(artist.name) : "Artist"
+        artist && artist.name ? String(artist.name) : (artist && artist.title ? String(artist.title) : "Artist")
 
     readonly property string artistArtwork:
         artist && artist.artwork ? String(artist.artwork) : ""
