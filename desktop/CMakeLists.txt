@@ -130,6 +130,7 @@ qt_add_qml_module(velune
 
         qml/components/media/MediaCard.qml
         qml/components/media/ArtistCard.qml
+        qml/components/media/AlbumCard.qml
         qml/theme/Theme.qml
         qml/theme/Metrics.qml
         qml/theme/Motion.qml
