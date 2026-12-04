@@ -319,6 +319,7 @@ ApplicationWindow {
             applyLibraryFilter: function() { root.libraryFilter() }
             setLibraryOverview: function(value) { root.libraryOverview = value }
             togglePlayback: function() { backend.action(root.pb.playing ? "pause" : "resume") }
+            menuItem: function(item) { root.menuItem(item) }
         }
     }
         Component {

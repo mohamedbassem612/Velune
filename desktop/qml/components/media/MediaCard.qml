@@ -265,6 +265,10 @@ Item {
     TapHandler {
         onTapped: card.activated()
     }
+    TapHandler {
+        acceptedButtons: Qt.RightButton
+        onTapped: card.menuRequested()
+    }
 
     Keys.onReturnPressed: function(event) {
         card.activated()

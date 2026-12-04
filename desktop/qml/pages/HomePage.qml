@@ -35,6 +35,7 @@ ScrollView {
     property var applyLibraryFilter: function() {}
     property var setLibraryOverview: function(value) {}
     property var togglePlayback: function() {}
+    property var menuItem: function(item) {}
 
     readonly property string todayLabel: new Date().toLocaleDateString(
         Qt.locale(), "dddd, d MMMM"
@@ -247,6 +248,14 @@ ScrollView {
                         onTapped: page.openQuickItem(quickTile.modelData, quickTile.index)
                     }
 
+                    TapHandler {
+                        acceptedButtons: Qt.RightButton
+                        onTapped: {
+                            if (quickTile.modelData && quickTile.modelData.id)
+                                page.menuItem(quickTile.modelData)
+                        }
+                    }
+
                     RowLayout {
                         anchors.fill: parent
                         anchors.margins: 10
@@ -349,6 +358,11 @@ ScrollView {
                             onTapped: page.openShelfItem(shelfCard.modelData)
                         }
 
+                        TapHandler {
+                            acceptedButtons: Qt.RightButton
+                            onTapped: page.menuItem(shelfCard.modelData)
+                        }
+
                         ColumnLayout {
                             anchors.fill: parent
                             anchors.margins: 9
@@ -439,6 +453,11 @@ ScrollView {
 
                         TapHandler {
                             onTapped: page.openShelfItem(parent.modelData)
+                        }
+
+                        TapHandler {
+                            acceptedButtons: Qt.RightButton
+                            onTapped: page.menuItem(parent.modelData)
                         }
 
                         ColumnLayout {
