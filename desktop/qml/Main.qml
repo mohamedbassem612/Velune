@@ -1,7 +1,5 @@
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Layouts
-import QtQuick.Dialogs
 import Velune 1.0
 
 ApplicationWindow {
@@ -107,10 +105,6 @@ ApplicationWindow {
             if (root.downloads.folder) root.navigate("Downloads");
         });
     }
-    function statisticsText() {
-        let s = root.st.stats || {};
-        return Math.floor((s.listeningMs || 0) / 60000) + " minutes listened  ·  " + (s.songs || 0) + " songs  ·  " + (s.events || 0) + " plays";
-    }
     function time(ms) {
         let n = Math.max(0, Math.floor((ms || 0) / 1000));
         return Math.floor(n / 60) + ":" + ("0" + (n % 60)).slice(-2);
@@ -153,7 +147,6 @@ ApplicationWindow {
             });
     }
     Item {
-        id: stage
         width: root.viewW
         height: root.viewH
         scale: root.uiScale
@@ -439,74 +432,6 @@ ApplicationWindow {
             }
         }
         Component {
-            id: libraryOverviewPage
-            LibraryPage {
-                playlists: (root.st.playlists || []).filter(function(item) { return item.kind === "playlist"; })
-                refreshing: !!root.st.refreshing
-                onOpenPlaylist: function(item) { root.openItem(item); }
-                onPlaylistMenu: function(item) { root.menuItem(item); }
-                onBrowse: function(liked) {
-                    root.section = "songs";
-                    root.scope = liked ? "liked" : "all";
-                    root.libraryFilter();
-                    root.libraryOverview = false;
-                }
-                onCreatePlaylist: {
-                    root.selectedItem = {};
-                    playlistTitle.text = "";
-                    playlistEditor.open();
-                }
-                onImportAudio: importDialog.open()
-                onRefresh: backend.action("refresh")
-            }
-        }
-        Component {
-            id: libraryPage
-
-            LibraryBrowsePage {
-                st: root.st
-                section: root.section
-                scope: root.scope
-                grid: root.grid
-                uiScale: root.uiScale
-                songId: root.song.id
-
-                setLibraryOverview: function(value) {
-                    root.libraryOverview = value
-                }
-
-                setSection: function(value) {
-                    root.section = value
-                }
-
-                setScope: function(value) {
-                    root.scope = value
-                }
-
-                libraryFilter: function() {
-                    root.libraryFilter()
-                }
-
-                openItem: function(item) {
-                    root.openItem(item)
-                }
-
-                menuItem: function(item) {
-                    root.menuItem(item)
-                }
-
-                createPlaylist: function() {
-                    root.selectedItem = {}
-                    playlistTitle.text = ""
-                    playlistEditor.open()
-                }
-
-                importLibrary: function() {
-                    importDialog.open()
-                }
-            }
-        }
-        Component {
             id: explorePage
 
             ExplorePage {
@@ -633,7 +558,6 @@ ApplicationWindow {
             }
         }
         OverlayHost {
-            id: overlayHost
 
             anchors.fill: parent
             z: 50
@@ -698,61 +622,6 @@ ApplicationWindow {
 
             playlistTitleField: appDialogs.playlistTitleField
             tagTextField: appDialogs.tagTextField
-        }
-        component QueueTrack: Rectangle {
-            id: queueTrack
-            property var entry: ({})
-            property bool current: false
-            signal activated()
-            signal menuRequested()
-            implicitHeight: 64
-            radius: 5
-            color: queueHover.hovered ? "#202020" : "transparent"
-            HoverHandler { id: queueHover }
-            TapHandler { onTapped: queueTrack.activated() }
-            TapHandler {
-                acceptedButtons: Qt.RightButton
-                onTapped: queueTrack.menuRequested()
-            }
-            RowLayout {
-                anchors.fill: parent
-                anchors.leftMargin: 4
-                anchors.rightMargin: 4
-                spacing: 12
-                Artwork {
-                    source: queueTrack.entry.artwork || backend.artwork(queueTrack.entry)
-                    Layout.preferredWidth: 48
-                    Layout.preferredHeight: 48
-                    radius: 4
-                }
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    spacing: 5
-                    Text {
-                        Layout.fillWidth: true
-                        text: queueTrack.entry.title || "Untitled"
-                        color: queueTrack.current ? "#1ed760" : "#eeeeee"
-                        font.pixelSize: 14
-                        elide: Text.ElideRight
-                    }
-                    Text {
-                        Layout.fillWidth: true
-                        text: queueTrack.entry.artist || (queueTrack.entry.artists || []).map(function(a) {
-                            return typeof a === "string" ? a : a.name || "";
-                        }).join(", ")
-                        color: "#aaaaaa"
-                        font.pixelSize: 13
-                        elide: Text.ElideRight
-                    }
-                }
-                ActionButton {
-                    text: "···"
-                    hint: "More"
-                    implicitWidth: 28
-                    opacity: queueHover.hovered || hovered || activeFocus ? 1 : 0
-                    onClicked: queueTrack.menuRequested()
-                }
-            }
         }
         QueuePanel {
             id: queuePanel
