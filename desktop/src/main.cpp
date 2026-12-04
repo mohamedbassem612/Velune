@@ -201,11 +201,14 @@ int main(int argc, char **argv)
 
         QQmlApplicationEngine engine;
 
+        // Make the QML module at :/Velune/qmldir discoverable.
+        engine.addImportPath(QStringLiteral(":/"));
+
         engine.rootContext()->setContextProperty(
             "backend",
             &backend);
 
-        engine.load(QUrl("qrc:/Velune/qml/Main.qml"));
+        engine.load(QUrl(QStringLiteral("qrc:/Velune/qml/Main.qml")));
 
         if (engine.rootObjects().isEmpty()) {
             qCritical().noquote()

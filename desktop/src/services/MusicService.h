@@ -14,6 +14,11 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QPointer>
+#include <QHash>
+#include <QDateTime>
+#include <QSet>
+#include <QJsonObject>
+#include <QJsonArray>
 #include <memory>
 
 #include <functional>
@@ -52,7 +57,17 @@ class MusicService : public QObject {
     void suggest(QString query);
     void playBrowse(QString browseId, QString playlistId = {});
     void cancelSearch();
+    void searchGrouped(const QString &query);
+    void searchGroupedMore(const QString &kind);
+    void cancelGroupedSearch();
+    QJsonObject groupedSearchState() const;
     void explore();
+    void loadHomeShelves();
+    void loadNewReleases();
+    void loadMoods();
+    void loadMoodCategory(QString title, QString params);
+    void cancelMoodCategory();
+    void browseArtist(QString browseId);
     void radio(const Track &seed);
     void browseCollection(QString token, const Track &seed, bool radio);
     void play(QList<Track> tracks, int index = 0);
@@ -96,6 +111,12 @@ class MusicService : public QObject {
     void suggestionsReady(QJsonObject suggestions);
     void collectionLoaded(QString token, QList<velune::Track> tracks);
     void collectionFailed(QString token, QString reason);
+    void homeShelvesReady(QJsonArray shelves);
+    void newReleasesReady(QJsonArray releases);
+    void moodsReady(QJsonArray moods);
+    void moodCategoryReady(QString title, QJsonArray shelves);
+    void artistPageReady(QString browseId, QJsonObject page);
+    void groupedSearchChanged(QJsonObject state);
     void playbackChanged(QJsonObject state, bool positionOnly = false);
     void message(QString message);
 
@@ -103,6 +124,23 @@ class MusicService : public QObject {
     Library *library;
     ConnectClient *remote;
     QNetworkAccessManager network;
+    struct GroupedSearchKind {
+        QJsonArray items;
+        QString continuation;
+        bool busy = false;
+        bool done = false;
+    };
+    struct GroupedSearchCacheEntry {
+        QJsonObject state;
+        QDateTime expiresAt;
+    };
+    QHash<QString, GroupedSearchKind> groupedSearchKinds;
+    QHash<QString, GroupedSearchCacheEntry> groupedSearchCache;
+    QJsonObject groupedSearchTop;
+    QString groupedSearchQuery;
+    quint64 groupedSearchGeneration = 0;
+    void publishGroupedSearch();
+    void requestGroupedKind(const QString &query, const QString &kind, bool continuation);
     QPointer<QNetworkReply> searchReply;
     EmbeddedSession auth;
     SearchEngine searchEngine;
@@ -133,6 +171,8 @@ class MusicService : public QObject {
     QString account;
     bool authenticated = false, shuffled = false, remoteRoute = false;
     int repeatMode = 0, requestGeneration = 0, libraryGeneration = 0;
+    quint64 moodsGeneration = 0, moodCategoryGeneration = 0;
+    quint64 homeShelvesGeneration = 0, newReleasesGeneration = 0, artistPageGeneration = 0;
     PlaybackRequest playbackGeneration = 0, endedGeneration = 0;
     quint64 streamGeneration = 0, radioGeneration = 0;
     std::unique_ptr<IPlaybackEngine> engine;

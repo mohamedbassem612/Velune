@@ -51,6 +51,8 @@ class DesktopController : public QObject {
     QString section = "songs", scope = "all", sort = "added", query, filter = "songs", source = "online";
     bool descending = true;
     QJsonArray display;
+    QString libraryQuery;
+    void refreshLibrary();
     QJsonArray decorate(QJsonArray) const;
     QJsonObject downloadsView() const;
     void refreshAccount();
@@ -61,6 +63,11 @@ class DesktopController : public QObject {
     QNetworkReply *lyricsReply = nullptr;
     void loadLyrics();
     void search();
+    void updateGroupedSearchView(const QJsonObject &state);
+    void runGroupedSearch();
+    QJsonObject groupedTopResult;
+    QJsonArray groupedDisplaySongs, groupedDisplayArtists, groupedDisplayAlbums, groupedDisplayPlaylists;
+    QString groupedFilter = "all", groupedVisibleKind;
     void open(QJsonObject);
     QList<Track> tracks(QJsonArray) const;
 };

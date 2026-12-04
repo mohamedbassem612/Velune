@@ -1,4 +1,5 @@
 #include "DesktopController.h"
+#include "LibrarySort.h"
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QFileInfo>
@@ -195,6 +196,83 @@ connect(&updater, &DesktopUpdater::restartRequested,
         view["collectionBusy"] = false;
         emit changed();
     });
+connect(music, &MusicService::homeShelvesReady, this,
+        [this](QJsonArray shelves) {
+            QJsonArray decoratedShelves;
+            for (const auto &value : shelves) {
+                auto shelf = value.toObject();
+                shelf["items"] = decorate(shelf["items"].toArray());
+                decoratedShelves.append(shelf);
+            }
+            view["homeShelves"] = decoratedShelves;
+            emit changed();
+        });
+connect(music, &MusicService::newReleasesReady, this,
+        [this](QJsonArray releases) {
+            QJsonArray decoratedReleases;
+            for (const auto &value : releases) {
+                auto shelf = value.toObject();
+                shelf["items"] = decorate(shelf["items"].toArray());
+                decoratedReleases.append(shelf);
+            }
+            view["newReleases"] = decoratedReleases;
+            emit changed();
+        });
+connect(music, &MusicService::groupedSearchChanged, this,
+        [this](QJsonObject state) { updateGroupedSearchView(state); });
+connect(music, &MusicService::artistPageReady, this,
+        [this](QString browseId, QJsonObject page) {
+            // Ignore results belonging to an artist that is no longer open.
+            if (view["artistId"].toString() != browseId)
+                return;
+            if (page.isEmpty()) {
+                view["artistPageBusy"] = false;
+                view["artistPageError"] = true;
+                emit changed();
+                return;
+            }
+            // Decorate the four named artist sections.
+            for (const auto *key : {
+                     "popularSongs",
+                     "albums",
+                     "singles",
+                     "relatedArtists"
+                 }) {
+                page[key] = decorate(page[key].toArray());
+            }
+            // Also decorate the generic sections while preserving their titles.
+            QJsonArray sections;
+            for (const auto &value : page["sections"].toArray()) {
+                auto section = value.toObject();
+                section["items"] = decorate(section["items"].toArray());
+                sections.append(section);
+            }
+            page["sections"] = sections;
+            view["artistPage"] = page;
+            view["artistSections"] = sections;
+            view["artistPageBusy"] = false;
+            view["artistPageError"] = false;
+            emit changed();
+        });
+    connect(music, &MusicService::moodsReady, this,
+            [this](QJsonArray moods) {
+                view["moods"] = moods;
+                emit changed();
+            });
+    connect(music, &MusicService::moodCategoryReady, this,
+            [this](QString title, QJsonArray shelves) {
+                QJsonArray decoratedShelves;
+                for (const auto &value : shelves) {
+                    auto shelf = value.toObject();
+                    shelf["items"] = decorate(shelf["items"].toArray());
+                    decoratedShelves.append(shelf);
+                }
+                view["moodCategory"] = QJsonObject{
+                    {"title", title},
+                    {"shelves", decoratedShelves}
+                };
+                emit changed();
+            });
     connect(m, &MusicService::collectionFailed, this, [this](QString, QString reason) {
         view["collectionBusy"] = false;
         emit changed();
@@ -257,14 +335,30 @@ void DesktopController::refreshAccount() {
     view["loggedIn"] = music->loggedIn();
     view["loginPending"] = music->loginPending();
 }
+void DesktopController::refreshLibrary() {
+    auto catalog = music->libraryCatalog();
+    const auto settings = music->searchSystem()->settings();
+    const QString catalogSort = sort == "recents" ? "added" : sort;
+    const auto entries = catalog->entries(section, scope, catalogSort, descending, settings);
+    QJsonArray history;
+    if (sort == "recents")
+        history = catalog->entries("history", "all", "added", true, settings);
+    view["library"] = LibrarySort::apply(decorate(entries), history, libraryQuery, sort == "recents", descending);
+}
 void DesktopController::refreshCatalog() {
     auto catalog = music->libraryCatalog();
-    view["library"] =
-        decorate(catalog->entries(section, scope, sort, descending, music->searchSystem()->settings()));
+    refreshLibrary();
     auto home = catalog->entries("songs", "all", "added", true);
     while (home.size() > 9)
         home.removeLast();
     view["home"] = decorate(home);
+    if (!view.contains("moods")) { view["moods"] = QJsonArray{}; view["moodCategory"] = QJsonObject{}; music->loadMoods(); }
+    view["homeShelves"] = QJsonArray{};
+    view["newReleases"] = QJsonArray{};
+    view["concerts"] = QJsonArray{};
+    view["upcoming"] = QJsonArray{};
+    music->loadHomeShelves();
+    music->loadNewReleases();
     auto recent = catalog->entries("history", "all", "added", true);
     while (recent.size() > 100)
         recent.removeLast();
@@ -330,6 +424,39 @@ qreal DesktopController::playbackPosition() const {
     }
     return position;
 }
+void DesktopController::updateGroupedSearchView(const QJsonObject &state)
+{
+    groupedTopResult = state["top"].toObject();
+    groupedDisplaySongs = decorate(state["songs"].toArray());
+    groupedDisplayArtists = decorate(state["artists"].toArray());
+    groupedDisplayAlbums = decorate(state["albums"].toArray());
+    groupedDisplayPlaylists = decorate(state["playlists"].toArray());
+    view["groupedTop"] = groupedTopResult;
+    view["groupedSongs"] = groupedDisplaySongs;
+    view["groupedArtists"] = groupedDisplayArtists;
+    view["groupedAlbums"] = groupedDisplayAlbums;
+    view["groupedPlaylists"] = groupedDisplayPlaylists;
+    view["groupedSongsContinuation"] = state["songsContinuation"];
+    view["groupedArtistsContinuation"] = state["artistsContinuation"];
+    view["groupedAlbumsContinuation"] = state["albumsContinuation"];
+    view["groupedPlaylistsContinuation"] = state["playlistsContinuation"];
+    view["groupedSongsBusy"] = state["songsBusy"];
+    view["groupedArtistsBusy"] = state["artistsBusy"];
+    view["groupedAlbumsBusy"] = state["albumsBusy"];
+    view["groupedPlaylistsBusy"] = state["playlistsBusy"];
+    view["groupedSearchBusy"] = state["busy"];
+    emit changed();
+}
+void DesktopController::runGroupedSearch()
+{
+    if (source != "online") {
+        music->cancelGroupedSearch();
+        search();
+        return;
+    }
+    music->cancelSearch();
+    music->searchGrouped(query);
+}
 void DesktopController::search() {
     if (source == "online")
         music->searchSystem()->search(query, filter);
@@ -349,6 +476,20 @@ void DesktopController::open(QJsonObject item) {
     auto kind = item["kind"].toString("song");
     if (kind == "song") {
         music->play({Track::fromWire(item)});
+        return;
+    }
+    if (kind == "artist") {
+        const auto artistId = item["browseId"].toString(item["id"].toString());
+        if (artistId.isEmpty())
+            return;
+        view["artistId"] = artistId;
+        view["artistTitle"] = item["title"];
+        view["artistPage"] = QJsonObject{};
+        view["artistSections"] = QJsonArray{};
+        view["artistPageBusy"] = true;
+        view["artistPageError"] = false;
+        music->browseArtist(artistId);
+        emit changed();
         return;
     }
     view["collectionTitle"] = item["title"];
@@ -420,16 +561,74 @@ void DesktopController::action(QString name, QVariantMap args) {
         scope = a["scope"].toString(scope);
         sort = a["sort"].toString(sort);
         descending = a["descending"].toBool(descending);
-        view["library"] = decorate(music->libraryCatalog()->entries(
-            section, scope, sort, descending, music->searchSystem()->settings()));
+        refreshLibrary();
+        emit changed();
+    } else if (name == "libraryQuery") {
+        libraryQuery = a["query"].toString();
+        refreshLibrary();
         emit changed();
     } else if (name == "search") {
         query = a["query"].toString(query);
         filter = a["filter"].toString(filter);
         source = a["source"].toString(source);
-        search();
+        groupedFilter = "all";
+        groupedVisibleKind.clear();
+        view["groupedFilter"] = groupedFilter;
+        view["groupedVisibleKind"] = QString{};
+        if (source == "online")
+            runGroupedSearch();
+        else {
+            music->cancelGroupedSearch();
+            search();
+        }
     } else if (name == "suggest")
         music->suggest(a["query"].toString());
+    else if (name == "moodCategory") {
+        const auto title = a["title"].toString();
+        const auto params = a["params"].toString();
+        if (title.isEmpty() || params.isEmpty())
+            return;
+        view["moodCategory"] = QJsonObject{
+            {"title", title},
+            {"shelves", QJsonArray{}}
+        };
+        emit changed();
+        music->loadMoodCategory(title, params);
+    }
+    else if (name == "moodCategoryClose") {
+        music->cancelMoodCategory();
+        view["moodCategory"] = QJsonObject{};
+        emit changed();
+    }
+    else if (name == "groupedFilter") {
+        groupedFilter = a["filter"].toString("all");
+        if (groupedFilter == "all" || groupedFilter == "songs" || groupedFilter == "artists" || groupedFilter == "albums" || groupedFilter == "playlists") {
+            groupedVisibleKind = groupedFilter == "all" ? QString{} : groupedFilter;
+            view["groupedFilter"] = groupedFilter;
+            view["groupedVisibleKind"] = groupedVisibleKind;
+            emit changed();
+        }
+    }
+    else if (name == "groupedShowAll") {
+        const auto kind = a["kind"].toString();
+        if (kind == "songs" || kind == "artists" || kind == "albums" || kind == "playlists") {
+            groupedVisibleKind = kind;
+            view["groupedVisibleKind"] = kind;
+            emit changed();
+        }
+    }
+    else if (name == "groupedShowSections") {
+        groupedVisibleKind.clear();
+        view["groupedVisibleKind"] = QString{};
+        emit changed();
+    }
+    else if (name == "groupedMore") {
+        const auto kind = a["kind"].toString();
+        if (source == "online")
+            music->searchGroupedMore(kind);
+        else
+            music->searchSystem()->loadMore();
+    }
     else if (name == "more")
         music->searchSystem()->loadMore();
     else if (name == "historyRemove")
