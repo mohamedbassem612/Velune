@@ -428,6 +428,12 @@ ApplicationWindow {
                     root.menuItem(item)
                 }
 
+                openMood: function(title, params) {
+                    backend.action("moodCategory", { "title": title, "params": params })
+                }
+                closeMood: function() {
+                    backend.action("moodCategoryClose")
+                }
                 Component.onCompleted: {
                     root.searchInput = searchPageInstance.searchInput
                 }

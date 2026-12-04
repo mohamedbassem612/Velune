@@ -55,6 +55,9 @@ class MusicService : public QObject {
     void explore();
     void loadHomeShelves();
     void loadNewReleases();
+    void loadMoods();
+    void loadMoodCategory(QString title, QString params);
+    void cancelMoodCategory();
     void browseArtist(QString browseId);
     void radio(const Track &seed);
     void browseCollection(QString token, const Track &seed, bool radio);
@@ -101,6 +104,8 @@ class MusicService : public QObject {
     void collectionFailed(QString token, QString reason);
     void homeShelvesReady(QJsonArray shelves);
     void newReleasesReady(QJsonArray releases);
+    void moodsReady(QJsonArray moods);
+    void moodCategoryReady(QString title, QJsonArray shelves);
     void artistPageReady(QString browseId, QJsonObject page);
     void playbackChanged(QJsonObject state, bool positionOnly = false);
     void message(QString message);
@@ -139,6 +144,7 @@ class MusicService : public QObject {
     QString account;
     bool authenticated = false, shuffled = false, remoteRoute = false;
     int repeatMode = 0, requestGeneration = 0, libraryGeneration = 0;
+    quint64 moodsGeneration = 0, moodCategoryGeneration = 0;
     quint64 homeShelvesGeneration = 0, newReleasesGeneration = 0, artistPageGeneration = 0;
     PlaybackRequest playbackGeneration = 0, endedGeneration = 0;
     quint64 streamGeneration = 0, radioGeneration = 0;

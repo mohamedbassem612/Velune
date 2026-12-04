@@ -251,6 +251,25 @@ connect(music, &MusicService::artistPageReady, this,
             view["artistPageError"] = false;
             emit changed();
         });
+    connect(music, &MusicService::moodsReady, this,
+            [this](QJsonArray moods) {
+                view["moods"] = moods;
+                emit changed();
+            });
+    connect(music, &MusicService::moodCategoryReady, this,
+            [this](QString title, QJsonArray shelves) {
+                QJsonArray decoratedShelves;
+                for (const auto &value : shelves) {
+                    auto shelf = value.toObject();
+                    shelf["items"] = decorate(shelf["items"].toArray());
+                    decoratedShelves.append(shelf);
+                }
+                view["moodCategory"] = QJsonObject{
+                    {"title", title},
+                    {"shelves", decoratedShelves}
+                };
+                emit changed();
+            });
     connect(m, &MusicService::collectionFailed, this, [this](QString, QString reason) {
         view["collectionBusy"] = false;
         emit changed();
@@ -321,6 +340,7 @@ void DesktopController::refreshCatalog() {
     while (home.size() > 9)
         home.removeLast();
     view["home"] = decorate(home);
+    if (!view.contains("moods")) { view["moods"] = QJsonArray{}; view["moodCategory"] = QJsonObject{}; music->loadMoods(); }
     view["homeShelves"] = QJsonArray{};
     view["newReleases"] = QJsonArray{};
     view["concerts"] = QJsonArray{};
@@ -506,6 +526,23 @@ void DesktopController::action(QString name, QVariantMap args) {
         search();
     } else if (name == "suggest")
         music->suggest(a["query"].toString());
+    else if (name == "moodCategory") {
+        const auto title = a["title"].toString();
+        const auto params = a["params"].toString();
+        if (title.isEmpty() || params.isEmpty())
+            return;
+        view["moodCategory"] = QJsonObject{
+            {"title", title},
+            {"shelves", QJsonArray{}}
+        };
+        emit changed();
+        music->loadMoodCategory(title, params);
+    }
+    else if (name == "moodCategoryClose") {
+        music->cancelMoodCategory();
+        view["moodCategory"] = QJsonObject{};
+        emit changed();
+    }
     else if (name == "more")
         music->searchSystem()->loadMore();
     else if (name == "historyRemove")

@@ -18,6 +18,7 @@
 #include <QTimer>
 #include <QUrlQuery>
 #include <cmath>
+#include <functional>
 namespace velune {
 static QString textOf(QJsonObject o) {
     if (o["simpleText"].isString())
@@ -1349,6 +1350,47 @@ QJsonArray parseBrowseShelves(const QJsonObject &response) {
     collectBrowseShelves(response, shelves, seenShelves);
     return shelves;
 }
+QJsonArray parseBrowseMoods(const QJsonObject &response) {
+    QJsonArray result;
+    std::function<void(const QJsonValue &)> collect;
+    collect = [&](const QJsonValue &value) {
+        if (value.isArray()) {
+            for (const auto &entry : value.toArray())
+                collect(entry);
+            return;
+        }
+        if (!value.isObject())
+            return;
+        const auto object = value.toObject();
+        if (object.contains("gridRenderer")) {
+            const auto grid = object["gridRenderer"].toObject();
+            const auto header = grid["header"].toObject()["gridHeaderRenderer"].toObject();
+            const auto section = browseText(header["title"]).trimmed();
+            for (const auto &entry : grid["items"].toArray()) {
+                const auto button = entry.toObject()["musicNavigationButtonRenderer"].toObject();
+                if (button.isEmpty())
+                    continue;
+                const auto title = browseText(button["buttonText"]).trimmed();
+                const auto command = button["clickCommand"];
+                const auto params = browseFind(command, "params").toString();
+                const auto solid = browseFind(button, "solid").toObject();
+                const auto color = solid["leftStripeColor"];
+                if (title.isEmpty() || params.isEmpty())
+                    continue;
+                result.append(QJsonObject{
+                    {"section", section},
+                    {"title", title},
+                    {"params", params},
+                    {"color", color}
+                });
+            }
+        }
+        for (auto it = object.begin(); it != object.end(); ++it)
+            collect(it.value());
+    };
+    collect(response);
+    return result;
+}
 QString artistSectionKey(const QString &title) {
     const auto normalized = title.toLower();
     if (normalized.contains("popular") || normalized.contains("top songs"))
@@ -1439,5 +1481,43 @@ void MusicService::browseArtist(QString browseId) {
         }
         emit artistPageReady(browseId, parseArtistBrowsePage(response));
     });
+}
+void MusicService::loadMoods() {
+    const auto generation = ++moodsGeneration;
+    post("browse", {
+        {"browseId", "FEmusic_moods_and_genres"}
+    }, [this, generation](QJsonObject response) {
+        if (generation != moodsGeneration)
+            return;
+        if (response.contains("error")) {
+            emit message(response["error"].toString());
+            emit moodsReady({});
+            return;
+        }
+        emit moodsReady(parseBrowseMoods(response));
+    });
+}
+void MusicService::loadMoodCategory(QString title, QString params) {
+    title = title.trimmed();
+    params = params.trimmed();
+    if (title.isEmpty() || params.isEmpty())
+        return;
+    const auto generation = ++moodCategoryGeneration;
+    post("browse", {
+        {"browseId", "FEmusic_moods_and_genres_category"},
+        {"params", params}
+    }, [this, generation, title](QJsonObject response) {
+        if (generation != moodCategoryGeneration)
+            return;
+        if (response.contains("error")) {
+            emit message(response["error"].toString());
+            emit moodCategoryReady(title, {});
+            return;
+        }
+        emit moodCategoryReady(title, parseBrowseShelves(response));
+    });
+}
+void MusicService::cancelMoodCategory() {
+    ++moodCategoryGeneration;
 }
 } // namespace velune
