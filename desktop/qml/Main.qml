@@ -43,6 +43,7 @@ ApplicationWindow {
     property string section: "songs"
     property bool libraryOverview: true
     property string scope: "all"
+    property var artistItem: ({})
     property bool grid: (st.preferences || {}).view === "grid"
     property string settingsCategory: "All"
     property var selectedItem: ({})
@@ -116,6 +117,11 @@ ApplicationWindow {
         backend.action("open", {
                 "item": item
             });
+        if (item.kind === "artist") {
+            root.artistItem = item;
+            navigate("Artist");
+            return;
+        }
         if (item.kind && item.kind !== "song")
             navigate("Collection");
     }
@@ -252,7 +258,7 @@ ApplicationWindow {
                 Loader {
                     anchors.fill: parent
 
-                    sourceComponent: root.page === "Home" ? homePage : root.page === "Collection" ? collectionPage
+                    sourceComponent: root.page === "Home" ? homePage : root.page === "Artist" ? artistPage : root.page === "Collection" ? collectionPage
                                      : root.page === "Search" ? searchPage
                                      : root.page === "Library" ? (root.libraryOverview ? libraryOverviewPage : libraryPage)
                                      : root.page === "Available devices" ? devicesPage
@@ -273,6 +279,19 @@ ApplicationWindow {
             downloadItems: function(items) { root.downloadItems(items) }
             menuItem: function(item) { root.menuItem(item) }
             backAction: function() { root.navigate("Home") }
+        }
+    }
+
+    Component {
+        id: artistPage
+
+        ArtistPage {
+            artist: root.artistItem
+            collectionItems: root.collectionItems
+            playItems: function(items, index) { root.playItems(items, index) }
+            menuItem: function(item) { root.menuItem(item) }
+            openItem: function(item) { root.openItem(item) }
+            navigate: function(name) { root.navigate(name) }
         }
     }
 
