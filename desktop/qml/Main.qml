@@ -117,7 +117,7 @@ ApplicationWindow {
                 "item": item
             });
         if (item.kind && item.kind !== "song")
-            collection.open();
+            navigate("Collection");
     }
     function menuItem(item, index) {
         selectedItem = item;
@@ -252,7 +252,7 @@ ApplicationWindow {
                 Loader {
                     anchors.fill: parent
 
-                    sourceComponent: root.page === "Home" ? homePage
+                    sourceComponent: root.page === "Home" ? homePage : root.page === "Collection" ? collectionPage
                                      : root.page === "Search" ? searchPage
                                      : root.page === "Library" ? (root.libraryOverview ? libraryOverviewPage : libraryPage)
                                      : root.page === "Available devices" ? devicesPage
@@ -262,6 +262,20 @@ ApplicationWindow {
                 }
             }
         }
+    Component {
+        id: collectionPage
+
+        CollectionPage {
+            collectionItems: root.collectionItems
+            collectionTitle: root.st.collectionTitle || "Collection"
+            collectionBusy: root.st.collectionBusy || false
+            playItems: function(items, index) { root.playItems(items, index) }
+            downloadItems: function(items) { root.downloadItems(items) }
+            menuItem: function(item) { root.menuItem(item) }
+            backAction: function() { root.navigate("Home") }
+        }
+    }
+
         Component {
         id: homePage
 
