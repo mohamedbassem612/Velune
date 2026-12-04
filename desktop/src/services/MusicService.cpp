@@ -4,6 +4,10 @@
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QJsonValue>
+#include <QSet>
 #include <QJsonDocument>
 #include <QMimeDatabase>
 #include <QNetworkReply>
@@ -1241,5 +1245,199 @@ bool MusicService::remoteUnavailable() {
         return true;
     }
     return false;
+}
+namespace {
+QString browseText(const QJsonValue &value) {
+    if (value.isString())
+        return value.toString();
+    if (!value.isObject())
+        return {};
+    const auto object = value.toObject();
+    if (object.contains("simpleText"))
+        return object["simpleText"].toString();
+    QString result;
+    for (const auto &entry : object["runs"].toArray())
+        result += entry.toObject()["text"].toString();
+    return result;
+}
+QJsonValue browseFind(const QJsonValue &value, const QString &key) {
+    if (value.isObject()) {
+        const auto object = value.toObject();
+        if (object.contains(key))
+            return object[key];
+        for (auto it = object.begin(); it != object.end(); ++it) {
+            const auto found = browseFind(it.value(), key);
+            if (!found.isUndefined() && !found.isNull())
+                return found;
+        }
+    } else if (value.isArray()) {
+        for (const auto &entry : value.toArray()) {
+            const auto found = browseFind(entry, key);
+            if (!found.isUndefined() && !found.isNull())
+                return found;
+        }
+    }
+    return {};
+}
+QString browseShelfTitle(const QJsonObject &shelf) {
+    auto title = browseText(shelf["title"]);
+    if (title.isEmpty())
+        title = browseText(browseFind(shelf["header"], "title"));
+    return title.trimmed();
+}
+QJsonArray browseShelfItems(const QJsonArray &contents) {
+    QJsonArray result;
+    QSet<QString> seen;
+    for (const auto &entry : contents) {
+        const auto wrapper = entry.toObject();
+        for (const auto *rendererKey : {
+                 "musicResponsiveListItemRenderer",
+                 "musicTwoRowItemRenderer"
+             }) {
+            if (!wrapper.contains(rendererKey))
+                continue;
+            const auto parsed =
+                SearchParser::item(wrapper[rendererKey].toObject(), true);
+            const auto id = parsed["id"].toString();
+            if (parsed.isEmpty() || id.isEmpty() || seen.contains(id))
+                continue;
+            seen.insert(id);
+            result.append(parsed);
+        }
+    }
+    return result;
+}
+void collectBrowseShelves(const QJsonValue &value, QJsonArray &shelves,
+                          QSet<QString> &seenShelves) {
+    if (value.isArray()) {
+        for (const auto &entry : value.toArray())
+            collectBrowseShelves(entry, shelves, seenShelves);
+        return;
+    }
+    if (!value.isObject())
+        return;
+    const auto object = value.toObject();
+    for (const auto *key : {
+             "musicShelfRenderer",
+             "musicCarouselShelfRenderer",
+             "musicImmersiveCarouselShelfRenderer"
+         }) {
+        if (!object.contains(key))
+            continue;
+        const auto shelf = object[key].toObject();
+        const auto title = browseShelfTitle(shelf);
+        const auto items = browseShelfItems(shelf["contents"].toArray());
+        if (items.isEmpty())
+            continue;
+        QString identity = title;
+        if (identity.isEmpty())
+            identity = QString::number(shelves.size());
+        if (seenShelves.contains(identity))
+            continue;
+        seenShelves.insert(identity);
+        shelves.append(QJsonObject{
+            {"title", title.isEmpty() ? QStringLiteral("More") : title},
+            {"items", items}
+        });
+    }
+    for (auto it = object.begin(); it != object.end(); ++it)
+        collectBrowseShelves(it.value(), shelves, seenShelves);
+}
+QJsonArray parseBrowseShelves(const QJsonObject &response) {
+    QJsonArray shelves;
+    QSet<QString> seenShelves;
+    collectBrowseShelves(response, shelves, seenShelves);
+    return shelves;
+}
+QString artistSectionKey(const QString &title) {
+    const auto normalized = title.toLower();
+    if (normalized.contains("popular") || normalized.contains("top songs"))
+        return "popularSongs";
+    if (normalized.contains("album"))
+        return "albums";
+    if (normalized.contains("single") || normalized.contains("ep"))
+        return "singles";
+    if (normalized.contains("related") || normalized.contains("similar"))
+        return "relatedArtists";
+    return {};
+}
+QJsonObject parseArtistBrowsePage(const QJsonObject &response) {
+    QJsonObject result{
+        {"popularSongs", QJsonArray{}},
+        {"albums", QJsonArray{}},
+        {"singles", QJsonArray{}},
+        {"relatedArtists", QJsonArray{}},
+        {"sections", QJsonArray{}}
+    };
+    QJsonArray sections;
+    QSet<QString> seenSections;
+    const auto shelves = parseBrowseShelves(response);
+    for (const auto &value : shelves) {
+        const auto shelf = value.toObject();
+        const auto title = shelf["title"].toString();
+        const auto items = shelf["items"].toArray();
+        const auto key = artistSectionKey(title);
+        QJsonObject section{
+            {"title", title},
+            {"key", key},
+            {"items", items}
+        };
+        sections.append(section);
+        if (key.isEmpty() || seenSections.contains(key))
+            continue;
+        seenSections.insert(key);
+        result[key] = items;
+    }
+    result["sections"] = sections;
+    return result;
+}
+} // namespace
+void MusicService::loadHomeShelves() {
+    const auto generation = ++homeShelvesGeneration;
+    post("browse", {
+        {"browseId", "FEmusic_home"}
+    }, [this, generation](QJsonObject response) {
+        if (generation != homeShelvesGeneration)
+            return;
+        if (response.contains("error")) {
+            emit message(response["error"].toString());
+            emit homeShelvesReady({});
+            return;
+        }
+        emit homeShelvesReady(parseBrowseShelves(response));
+    });
+}
+void MusicService::loadNewReleases() {
+    const auto generation = ++newReleasesGeneration;
+    post("browse", {
+        {"browseId", "FEmusic_new_releases"}
+    }, [this, generation](QJsonObject response) {
+        if (generation != newReleasesGeneration)
+            return;
+        if (response.contains("error")) {
+            emit message(response["error"].toString());
+            emit newReleasesReady({});
+            return;
+        }
+        emit newReleasesReady(parseBrowseShelves(response));
+    });
+}
+void MusicService::browseArtist(QString browseId) {
+    browseId = browseId.trimmed();
+    if (browseId.isEmpty())
+        return;
+    const auto generation = ++artistPageGeneration;
+    post("browse", {
+        {"browseId", browseId}
+    }, [this, generation, browseId](QJsonObject response) {
+        if (generation != artistPageGeneration)
+            return;
+        if (response.contains("error")) {
+            emit message(response["error"].toString());
+            emit artistPageReady(browseId, {});
+            return;
+        }
+        emit artistPageReady(browseId, parseArtistBrowsePage(response));
+    });
 }
 } // namespace velune

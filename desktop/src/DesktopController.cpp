@@ -195,6 +195,62 @@ connect(&updater, &DesktopUpdater::restartRequested,
         view["collectionBusy"] = false;
         emit changed();
     });
+connect(music, &MusicService::homeShelvesReady, this,
+        [this](QJsonArray shelves) {
+            QJsonArray decoratedShelves;
+            for (const auto &value : shelves) {
+                auto shelf = value.toObject();
+                shelf["items"] = decorate(shelf["items"].toArray());
+                decoratedShelves.append(shelf);
+            }
+            view["homeShelves"] = decoratedShelves;
+            emit changed();
+        });
+connect(music, &MusicService::newReleasesReady, this,
+        [this](QJsonArray releases) {
+            QJsonArray decoratedReleases;
+            for (const auto &value : releases) {
+                auto shelf = value.toObject();
+                shelf["items"] = decorate(shelf["items"].toArray());
+                decoratedReleases.append(shelf);
+            }
+            view["newReleases"] = decoratedReleases;
+            emit changed();
+        });
+connect(music, &MusicService::artistPageReady, this,
+        [this](QString browseId, QJsonObject page) {
+            // Ignore results belonging to an artist that is no longer open.
+            if (view["artistId"].toString() != browseId)
+                return;
+            if (page.isEmpty()) {
+                view["artistPageBusy"] = false;
+                view["artistPageError"] = true;
+                emit changed();
+                return;
+            }
+            // Decorate the four named artist sections.
+            for (const auto *key : {
+                     "popularSongs",
+                     "albums",
+                     "singles",
+                     "relatedArtists"
+                 }) {
+                page[key] = decorate(page[key].toArray());
+            }
+            // Also decorate the generic sections while preserving their titles.
+            QJsonArray sections;
+            for (const auto &value : page["sections"].toArray()) {
+                auto section = value.toObject();
+                section["items"] = decorate(section["items"].toArray());
+                sections.append(section);
+            }
+            page["sections"] = sections;
+            view["artistPage"] = page;
+            view["artistSections"] = sections;
+            view["artistPageBusy"] = false;
+            view["artistPageError"] = false;
+            emit changed();
+        });
     connect(m, &MusicService::collectionFailed, this, [this](QString, QString reason) {
         view["collectionBusy"] = false;
         emit changed();
@@ -265,6 +321,12 @@ void DesktopController::refreshCatalog() {
     while (home.size() > 9)
         home.removeLast();
     view["home"] = decorate(home);
+    view["homeShelves"] = QJsonArray{};
+    view["newReleases"] = QJsonArray{};
+    view["concerts"] = QJsonArray{};
+    view["upcoming"] = QJsonArray{};
+    music->loadHomeShelves();
+    music->loadNewReleases();
     auto recent = catalog->entries("history", "all", "added", true);
     while (recent.size() > 100)
         recent.removeLast();
@@ -349,6 +411,20 @@ void DesktopController::open(QJsonObject item) {
     auto kind = item["kind"].toString("song");
     if (kind == "song") {
         music->play({Track::fromWire(item)});
+        return;
+    }
+    if (kind == "artist") {
+        const auto artistId = item["browseId"].toString(item["id"].toString());
+        if (artistId.isEmpty())
+            return;
+        view["artistId"] = artistId;
+        view["artistTitle"] = item["title"];
+        view["artistPage"] = QJsonObject{};
+        view["artistSections"] = QJsonArray{};
+        view["artistPageBusy"] = true;
+        view["artistPageError"] = false;
+        music->browseArtist(artistId);
+        emit changed();
         return;
     }
     view["collectionTitle"] = item["title"];
