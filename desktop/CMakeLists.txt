@@ -153,6 +153,8 @@ qt_add_qml_module(velune
         qml/shell/TrackContextMenu.qml
         qml/shell/WindowResizeGrips.qml
         qml/pages/HomePage.qml
+    qml/pages/LibraryOverviewPage.qml
+    qml/pages/LibraryShadePage.qml
         qml/pages/SearchPage.qml
         qml/pages/LibraryBrowsePage.qml
         qml/pages/ExplorePage.qml

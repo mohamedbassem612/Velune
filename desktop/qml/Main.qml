@@ -6,6 +6,16 @@ import Velune 1.0
 
 ApplicationWindow {
     property alias backupSave: appDialogs.backupSave
+    property var libraryOverviewInfo: ({})
+    property var libraryOverviewItems: []
+    property var librarySections: []
+    property var libraryItems: []
+    property var libraryFilters: []
+    property var librarySortOptions: []
+    property string librarySelectedSection: "playlists"
+    property string librarySelectedScope: "all"
+    property string librarySelectedSort: "recent"
+    property string librarySelectedView: "grid"
     property alias backupOpen: appDialogs.backupOpen
     property alias restoreConfirmation: appDialogs.restoreConfirmation
     property alias downloadFolder: appDialogs.downloadFolder
@@ -258,7 +268,7 @@ ApplicationWindow {
                 Loader {
                     anchors.fill: parent
 
-                    sourceComponent: root.page === "Home" ? homePage : root.page === "Artist" ? artistPage : root.page === "Collection" ? collectionPage
+                    sourceComponent: root.page === "Home" ? homePage : root.page === "LibraryOverview" ? shadeOverviewPage : root.page === "LibraryShade" ? libraryShadePage : root.page === "Artist" ? artistPage : root.page === "Collection" ? collectionPage
                                      : root.page === "Search" ? searchPage
                                      : root.page === "Library" ? (root.libraryOverview ? libraryOverviewPage : libraryPage)
                                      : root.page === "Available devices" ? devicesPage
@@ -294,6 +304,51 @@ ApplicationWindow {
             navigate: function(name) { root.navigate(name) }
         }
     }
+    Component {
+        id: shadeOverviewPage
+        LibraryOverviewPage {
+            st: root.st
+            overview: root.libraryOverviewInfo
+            sections: root.librarySections
+            items: root.libraryOverviewItems
+            openItem: function(item) { root.openItem(item) }
+            playItems: function(items, index) { root.playItems(items, index) }
+            menuItem: function(item) { root.menuItem(item) }
+            navigate: function(name) { root.navigate(name) }
+            libraryFilter: function(section, scope) {
+                root.librarySelectedSection = section
+                root.librarySelectedScope = scope
+                backend.action("library", { "section": section, "scope": scope })
+            }
+        }
+    }
+
+    Component {
+        id: libraryShadePage
+        LibraryShadePage {
+            st: root.st
+            items: root.libraryItems
+            sections: root.librarySections
+            filters: root.libraryFilters
+            sortOptions: root.librarySortOptions
+            selectedSection: root.librarySelectedSection
+            selectedScope: root.librarySelectedScope
+            selectedSort: root.librarySelectedSort
+            selectedView: root.librarySelectedView
+            openItem: function(item) { root.openItem(item) }
+            playItems: function(items, index) { root.playItems(items, index) }
+            menuItem: function(item) { root.menuItem(item) }
+            navigate: function(name) { root.navigate(name) }
+            libraryFilter: function(section, scope) {
+                root.librarySelectedSection = section
+                root.librarySelectedScope = scope
+                backend.action("library", { "section": section, "scope": scope })
+            }
+            sortChanged: function(sort) { root.librarySelectedSort = sort }
+            viewChanged: function(view) { root.librarySelectedView = view }
+        }
+    }
+
 
         Component {
         id: homePage
