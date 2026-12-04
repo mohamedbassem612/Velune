@@ -126,6 +126,7 @@ qt_add_qml_module(velune
     QML_FILES
         qml/components/buttons/ToggleButton.qml
         qml/components/navigation/NavigationItem.qml
+        qml/components/navigation/SidebarSection.qml
         qml/theme/Theme.qml
         qml/theme/Metrics.qml
         qml/theme/Motion.qml
