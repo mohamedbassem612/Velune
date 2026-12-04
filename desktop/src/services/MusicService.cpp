@@ -49,6 +49,12 @@ QString rendererBrowseId(const QJsonObject &object)
 }
 QString rendererVideoId(const QJsonObject &object)
 {
+    const auto itemData = object["playlistItemData"].toObject()["videoId"].toString();
+    if (!itemData.isEmpty())
+        return itemData;
+    const auto overlay = object["overlay"].toObject()["musicItemThumbnailOverlayRenderer"].toObject()["content"].toObject()["musicPlayButtonRenderer"].toObject()["playNavigationEndpoint"].toObject()["watchEndpoint"].toObject()["videoId"].toString();
+    if (!overlay.isEmpty())
+        return overlay;
     const auto endpoint = object["navigationEndpoint"].toObject();
     const auto watch = endpoint["watchEndpoint"].toObject();
     return watch["videoId"].toString();
@@ -943,9 +949,21 @@ QJsonObject MusicService::groupedSearchState() const
     const auto artists = groupedSearchKinds.value("artists");
     const auto albums = groupedSearchKinds.value("albums");
     const auto playlists = groupedSearchKinds.value("playlists");
+    QJsonObject topPick;
+    {
+        const auto needle = groupedSearchQuery.toCaseFolded();
+        for (const auto &v : artists.items)
+            if (v.toObject()["title"].toString().toCaseFolded().startsWith(needle)) { topPick = v.toObject(); break; }
+        if (topPick.isEmpty() && !songs.items.isEmpty())
+            topPick = songs.items.first().toObject();
+        if (topPick.isEmpty() && !artists.items.isEmpty())
+            topPick = artists.items.first().toObject();
+        if (topPick.isEmpty() && !albums.items.isEmpty())
+            topPick = albums.items.first().toObject();
+    }
     return {
         {"query", groupedSearchQuery},
-        {"top", groupedSearchTop},
+        {"top", topPick},
         {"songs", songs.items},
         {"artists", artists.items},
         {"albums", albums.items},

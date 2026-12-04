@@ -78,15 +78,43 @@ ColumnLayout {
             }
         }
         Repeater {
-            model: sec.items.slice(0, sec.shown)
+            model: sec.kindKey === "songs" ? sec.items.slice(0, sec.shown) : []
             delegate: Loader {
                 required property var modelData
                 required property int index
                 Layout.fillWidth: true
-                sourceComponent: sec.kindKey === "songs" ? songRow : mediaRow
+                sourceComponent: songRow
                 onLoaded: {
                     item.entry = modelData || ({})
                     item.idx = index
+                }
+            }
+        }
+        ListView {
+            visible: sec.kindKey !== "songs" && !sec.single
+            Layout.fillWidth: true
+            Layout.preferredHeight: 215
+            orientation: ListView.Horizontal
+            spacing: 18
+            clip: true
+            interactive: true
+            model: sec.kindKey !== "songs" ? sec.items : []
+            delegate: Loader {
+                required property var modelData
+                sourceComponent: cardItem
+                onLoaded: item.entry = modelData || ({})
+            }
+        }
+        Flow {
+            visible: sec.kindKey !== "songs" && sec.single
+            Layout.fillWidth: true
+            spacing: 18
+            Repeater {
+                model: sec.kindKey !== "songs" && sec.single ? sec.items : []
+                delegate: Loader {
+                    required property var modelData
+                    sourceComponent: cardItem
+                    onLoaded: item.entry = modelData || ({})
                 }
             }
         }
@@ -100,6 +128,104 @@ ColumnLayout {
             visible: sec.single && sec.hasMore
             text: sec.busy ? "Loading…" : "Load more"
             onClicked: backend.action("groupedMore", { "kind": sec.kindKey })
+        }
+    }
+    Component {
+        id: cardItem
+        Item {
+            id: citem
+            property var entry: ({})
+            readonly property bool round: (entry.kind || "") === "artist"
+            width: 150
+            height: 205
+            ColumnLayout {
+                anchors.fill: parent
+                spacing: 6
+                Rectangle {
+                    Layout.preferredWidth: 150
+                    Layout.preferredHeight: 150
+                    radius: citem.round ? 75 : 10
+                    color: "#292929"
+                    clip: true
+                    Image {
+                        anchors.fill: parent
+                        source: citem.entry.thumbnail || ""
+        fillMode: Image.PreserveAspectCrop
+                    }
+                }
+                Text {
+                    Layout.fillWidth: true
+                    text: citem.entry.title || ""
+                    color: "white"
+                    font.pixelSize: 14
+                    font.weight: Font.DemiBold
+                    horizontalAlignment: citem.round ? Text.AlignHCenter : Text.AlignLeft
+                    elide: Text.ElideRight
+                }
+                Text {
+                    Layout.fillWidth: true
+                    text: citem.round ? "Artist" : (citem.entry.subtitle || "")
+                    color: "#9a9a9a"
+                    font.pixelSize: 12
+                    horizontalAlignment: citem.round ? Text.AlignHCenter : Text.AlignLeft
+                    elide: Text.ElideRight
+                }
+            }
+            MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: page.openItem(citem.entry)
+            }
+        }
+    }
+    Component {
+        id: topCard
+        Rectangle {
+            id: tc
+            property var entry: ({})
+            implicitHeight: 230
+            radius: 14
+            color: "#161616"
+            ColumnLayout {
+                anchors.left: parent.left
+                anchors.bottom: parent.bottom
+                anchors.top: parent.top
+                anchors.margins: 22
+                spacing: 8
+                Rectangle {
+                    Layout.preferredWidth: 100
+                    Layout.preferredHeight: 100
+                    radius: (tc.entry.kind || "") === "artist" ? 50 : 8
+                    color: "#292929"
+                    clip: true
+                    Image {
+                        anchors.fill: parent
+                        source: tc.entry.thumbnail || ""
+        fillMode: Image.PreserveAspectCrop
+                    }
+                }
+                Item { Layout.fillHeight: true }
+                Text {
+                    text: tc.entry.title || ""
+                    color: "white"
+                    font.pixelSize: 30
+                    font.weight: Font.Bold
+                    elide: Text.ElideRight
+                    Layout.maximumWidth: tc.width - 44
+                }
+                Text {
+                    text: ((tc.entry.kind || "") + "").toUpperCase() + ((tc.entry.kind || "") === "artist" ? "" : "  " + (tc.entry.subtitle || ""))
+                    color: "#9a9a9a"
+                    font.pixelSize: 12
+                    elide: Text.ElideRight
+                    Layout.maximumWidth: tc.width - 44
+                }
+            }
+            MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: page.openItem(tc.entry)
+            }
         }
     }
     Component {
@@ -515,26 +641,43 @@ ColumnLayout {
                     }
                 }
             }
-            ColumnLayout {
+            RowLayout {
                 Layout.fillWidth: true
-                spacing: 8
+                spacing: 24
                 visible: !page.st.groupedVisibleKind && !!page.st.groupedTop && !!page.st.groupedTop.title
-                Text {
-                    text: "Top result"
-                    color: "white"
-                    font.pixelSize: 21
-                    font.weight: Font.Bold
-                }
-                Loader {
-                    id: topLoader
+                ColumnLayout {
                     Layout.fillWidth: true
-                    sourceComponent: (page.st.groupedTop || {}).kind === "song" ? songRow : mediaRow
-                    Binding {
-                        target: topLoader.item
-                        property: "entry"
-                        value: page.st.groupedTop || ({})
-                        when: topLoader.item !== null
+                    Layout.preferredWidth: 1
+                    Layout.alignment: Qt.AlignTop
+                    spacing: 8
+                    Text {
+                        text: "Top result"
+                        color: "white"
+                        font.pixelSize: 21
+                        font.weight: Font.Bold
                     }
+                    Loader {
+                        id: topLoader
+                        Layout.fillWidth: true
+                        sourceComponent: topCard
+                        Binding {
+                            target: topLoader.item
+                            property: "entry"
+                            value: page.st.groupedTop || ({})
+                            when: topLoader.item !== null
+                        }
+                    }
+                }
+                GroupSection {
+                    heading: "Songs"
+                    kindKey: "songs"
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 1.4
+                    Layout.alignment: Qt.AlignTop
+                    items: page.st.groupedSongs || []
+                    busy: !!page.st.groupedSongsBusy
+                    hasMore: !!page.st.groupedSongsContinuation
+                    single: false
                 }
             }
             GroupSection {
@@ -544,7 +687,7 @@ ColumnLayout {
                 busy: !!page.st.groupedSongsBusy
                 hasMore: !!page.st.groupedSongsContinuation
                 single: page.st.groupedVisibleKind === "songs"
-                visible: (!page.st.groupedVisibleKind || single) && (items.length > 0 || busy)
+                visible: single
             }
             GroupSection {
                 heading: "Artists"
