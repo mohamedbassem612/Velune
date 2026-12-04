@@ -30,16 +30,16 @@ ApplicationWindow {
     height: 900
     minimumWidth: 640
     minimumHeight: 440
-    color: "#050505"
+    color: Theme.bgBase
     title: (song.title || "").trim() || "Velune"
     flags: Qt.Window | Qt.FramelessWindowHint
-    palette.window: "#111111"
-    palette.windowText: "#eeeeee"
-    palette.base: "#191919"
-    palette.text: "#eeeeee"
-    palette.button: "#202020"
-    palette.buttonText: "#eeeeee"
-    palette.highlight: "#777777"
+    palette.window: Theme.bgRaised
+    palette.windowText: Theme.fgPrimary
+    palette.base: Theme.bgSurface
+    palette.text: Theme.fgPrimary
+    palette.button: Theme.bgControl
+    palette.buttonText: Theme.fgPrimary
+    palette.highlight: Theme.accentMuted
     palette.highlightedText: "white"
     font.family: (st.preferences || {}).systemFont ? (st.systemFont || "Sans Serif") : "Inter"
     font.pixelSize: 14
