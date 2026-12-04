@@ -119,6 +119,11 @@ set_source_files_properties(
     PROPERTIES
         QT_QML_SINGLETON_TYPE TRUE
 )
+set_source_files_properties(
+    qml/components/media/TrackRow.qml
+    PROPERTIES QT_QML_SOURCE_TYPENAME MediaTrackRow
+)
+
 qt_add_qml_module(velune
     URI Velune
     VERSION 1.0
@@ -131,6 +136,7 @@ qt_add_qml_module(velune
         qml/components/media/MediaCard.qml
         qml/components/media/ArtistCard.qml
         qml/components/media/AlbumCard.qml
+        qml/components/media/TrackRow.qml
         qml/theme/Theme.qml
         qml/theme/Metrics.qml
         qml/theme/Motion.qml
