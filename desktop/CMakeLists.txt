@@ -112,6 +112,9 @@ if(WIN32)
     )
 endif()
 
+set_source_files_properties(qml/Theme.qml qml/Metrics.qml qml/Motion.qml qml/Typography.qml
+    PROPERTIES QT_QML_SINGLETON_TYPE TRUE
+)
 qt_add_qml_module(velune
     URI Velune
     VERSION 1.0
@@ -128,6 +131,10 @@ qt_add_qml_module(velune
         qml/SettingsGroup.qml
         qml/SettingsToggle.qml
         qml/SettingsChoice.qml
+        qml/Theme.qml
+        qml/Metrics.qml
+        qml/Motion.qml
+        qml/Typography.qml
 )
 
 qt_add_executable(velune-login src/login/main.cpp)
@@ -148,6 +155,8 @@ qt_add_resources(velune assets
     PREFIX /
     FILES
         assets/velune.svg
+        assets/fonts/BricolageGrotesque.ttf
+        assets/fonts/JetBrainsMono.ttf
         assets/icons/heart.svg
         assets/icons/playlist.svg
         assets/icons/plus.svg

@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import Velune 1.0
 
 Rectangle {
     id: row
@@ -11,7 +12,7 @@ Rectangle {
     signal menuRequested
     implicitHeight: 70
     radius: 10
-    color: hover.hovered ? "#1b1b1b" : current ? "#151515" : "transparent"
+    color: hover.hovered ? "#1b1b1b" : current ? Theme.bgRaised : "transparent"
     Behavior on color  {
         ColorAnimation {
             duration: 120
@@ -34,7 +35,7 @@ Rectangle {
         spacing: 14
         Text {
             text: hover.hovered ? "▶" : (row.number + 1).toString()
-            color: row.current ? "white" : "#777777"
+            color: row.current ? "white" : Theme.accentBase
             font.pixelSize: 13
             Layout.preferredWidth: 22
         }
@@ -73,7 +74,7 @@ Rectangle {
         }
         Text {
             text: row.entry.duration ? Math.floor(row.entry.duration / 60) + ":" + ("0" + Math.floor(row.entry.duration % 60)).slice(-2) : ""
-            color: "#858585"
+            color: Theme.fgSecondary
             font.pixelSize: 12
         }
         ActionButton {

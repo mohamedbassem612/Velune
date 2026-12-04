@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import Velune 1.0
 
 ColumnLayout {
     id: library
@@ -80,7 +81,7 @@ ColumnLayout {
                 height: width
                 anchors.horizontalCenter: parent.horizontalCenter
                 radius: 30
-                color: tile.liked ? "#252525" : "#303030"
+                color: tile.liked ? Theme.bgElevated : "#303030"
                 Image {
                     id: artwork
                     anchors.fill: parent
@@ -98,7 +99,7 @@ ColumnLayout {
                     onPaint: {
                         var ctx = getContext("2d");
                         ctx.reset();
-                        ctx.fillStyle = "#050505";
+                        ctx.fillStyle = Theme.bgBase;
                         var r = cover.radius, w = width, h = height;
                         ctx.beginPath(); ctx.moveTo(0, r); ctx.lineTo(0, 0); ctx.lineTo(r, 0);
                         ctx.quadraticCurveTo(0, 0, 0, r); ctx.fill();
@@ -137,7 +138,7 @@ ColumnLayout {
                     radius: parent.radius
                     color: "transparent"
                     border.width: hover.hovered || (cards.activeFocus && cards.currentIndex === tile.index) ? 2 : 0
-                    border.color: "#aaaaaa"
+                    border.color: Theme.fgSecondary
                 }
                 HoverHandler { id: hover; cursorShape: Qt.PointingHandCursor }
                 TapHandler { onTapped: { cards.currentIndex = tile.index; tile.activate(); } }
@@ -167,7 +168,7 @@ ColumnLayout {
                 width: cover.width
                 visible: artwork.status === Image.Ready
                 text: tile.modelData.title || "Playlist"
-                color: "#eeeeee"
+                color: Theme.fgPrimary
                 font.pixelSize: 14
                 horizontalAlignment: Text.AlignHCenter
                 elide: Text.ElideRight

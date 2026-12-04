@@ -2,27 +2,31 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Dialogs
+import Velune 1.0
 
 ApplicationWindow {
     id: root
+    FontLoader { id: fontDisplay; source: "qrc:/assets/fonts/BricolageGrotesque.ttf" }
+    FontLoader { id: fontMono; source: "qrc:/assets/fonts/JetBrainsMono.ttf" }
     visible: true
     width: 1440
     height: 900
     minimumWidth: 640
     minimumHeight: 440
-    color: "#050505"
+    color: Theme.bgBase
     title: (song.title || "").trim() || "Velune"
     flags: Qt.Window | Qt.FramelessWindowHint
-    palette.window: "#111111"
-    palette.windowText: "#eeeeee"
-    palette.base: "#191919"
-    palette.text: "#eeeeee"
-    palette.button: "#202020"
-    palette.buttonText: "#eeeeee"
-    palette.highlight: "#777777"
-    palette.highlightedText: "white"
-    font.family: (st.preferences || {}).systemFont ? (st.systemFont || "Sans Serif") : "Inter"
-    font.pixelSize: 14
+    palette.window: Theme.bgRaised
+    palette.windowText: Theme.fgPrimary
+    palette.base: Theme.bgOverlay
+    palette.text: Theme.fgPrimary
+    palette.button: Theme.bgElevated
+    palette.buttonText: Theme.fgPrimary
+    palette.highlight: Theme.accentBase
+    palette.highlightedText: Theme.accentOn
+    font.family: (st.preferences || {}).systemFont ? (st.systemFont || "Sans Serif")
+                 : (fontDisplay.status === FontLoader.Ready ? fontDisplay.name : Typography.uiFamily)
+    font.pixelSize: Typography.bodySize
     property var st: backend.state
     property var pb: st.playback || ({})
     readonly property real playbackPosition: backend.playbackPosition ?? (pb.position || 0)
@@ -177,7 +181,7 @@ ApplicationWindow {
                 anchors.right: parent.right
                 height: parent.height
                 width: 1
-                color: "#151515"
+                color: Theme.bgRaised
             }
             ColumnLayout {
                 anchors.fill: parent
@@ -196,10 +200,10 @@ ApplicationWindow {
                     }
                     Text {
                         text: "velune"
-                        color: "white"
-                        font.pixelSize: 29
-                        font.weight: Font.DemiBold
-                        font.letterSpacing: -1
+                        color: Theme.fgPrimary
+                        font.pixelSize: 26
+                        font.weight: Font.Bold
+                        font.letterSpacing: -0.6
                     }
                 }
                 Repeater {
@@ -229,7 +233,7 @@ ApplicationWindow {
                         id: navButton
                         required property var modelData
                         Layout.fillWidth: true
-                        implicitHeight: root.compactHeight ? 40 : 49
+                        implicitHeight: Metrics.navItemHeight
                         text: modelData.name
                         selected: root.page === modelData.name
                         onClicked: {
@@ -237,9 +241,16 @@ ApplicationWindow {
                             root.navigate(modelData.name);
                         }
                         contentItem: RowLayout {
-                            spacing: 14
+                            spacing: Metrics.s3
+                            Rectangle {
+                                width: 2
+                                height: 16
+                                radius: 1
+                                color: Theme.accentBase
+                                visible: navButton.selected
+                            }
                             GraphicIcon {
-                                Layout.leftMargin: 10
+                                Layout.leftMargin: navButton.selected ? 0 : 2
                                 Layout.preferredWidth: 18
                                 Layout.preferredHeight: 18
                                 name: navButton.modelData.icon
@@ -248,8 +259,9 @@ ApplicationWindow {
                             Text {
                                 Layout.fillWidth: true
                                 text: navButton.text
-                                color: navButton.selected || navButton.hovered ? "white" : "#898989"
-                                font.pixelSize: 15
+                                color: navButton.selected ? Theme.accentBase : (navButton.hovered ? Theme.fgPrimary : Theme.fgSecondary)
+                                font.pixelSize: Typography.bodySize
+                                font.weight: navButton.selected ? Font.DemiBold : Font.Normal
                                 verticalAlignment: Text.AlignVCenter
                             }
                         }
@@ -261,7 +273,7 @@ ApplicationWindow {
                 Rectangle {
                     Layout.fillWidth: true
                     Layout.preferredHeight: 1
-                    color: "#1c1c1c"
+                    color: Theme.bgOverlay
                     Layout.bottomMargin: root.compactHeight ? 6 : 12
                 }
                 RowLayout {
@@ -269,7 +281,7 @@ ApplicationWindow {
                         Layout.preferredWidth: 6
                         Layout.preferredHeight: 6
                         radius: 3
-                        color: "#cfcfcf"
+                        color: Theme.fgPrimary
                     }
                     Text {
                         text: root.st.connected ? root.st.renderer : (root.st.connection || "This computer")
@@ -296,7 +308,7 @@ ApplicationWindow {
                 id: titlebar
                 height: 68
                 width: parent.width
-                color: "#050505"
+                color: Theme.bgBase
                 DragHandler {
                     target: null
                     onActiveChanged: if (active)
@@ -318,7 +330,7 @@ ApplicationWindow {
                     }
                     Text {
                         text: root.page
-                        color: "#777777"
+                        color: Theme.accentBase
                         font.pixelSize: 13
                     }
                     Item {
@@ -326,7 +338,7 @@ ApplicationWindow {
                     }
                     Text {
                         text: "0.3.0"
-                        color: "#555555"
+                        color: Theme.fgTertiary
                         font.pixelSize: 11
                         Layout.rightMargin: 15
                     }
@@ -376,7 +388,7 @@ ApplicationWindow {
                     }
                     Text {
                         text: "Your music, right where you left it."
-                        color: "#818181"
+                        color: Theme.fgSecondary
                         font.pixelSize: 14
                         Layout.topMargin: -14
                     }
@@ -399,7 +411,7 @@ ApplicationWindow {
                                 Layout.fillWidth: true
                                 Layout.preferredHeight: 82
                                 radius: 13
-                                color: quickHover.hovered ? "#242424" : "#141414"
+                                color: quickHover.hovered ? Theme.bgElevated : "#141414"
                                 Behavior on color  {
                                     ColorAnimation {
                                         duration: 130
@@ -434,7 +446,7 @@ ApplicationWindow {
                                         symbol: index === 0 ? "♥" : "♫"
                                         Layout.preferredWidth: 61
                                         Layout.preferredHeight: 61
-                                        color: index === 0 ? "#262626" : "#191919"
+                                        color: index === 0 ? Theme.bgElevated : Theme.bgOverlay
                                     }
                                     Text {
                                         text: entry.title || ""
@@ -485,7 +497,7 @@ ApplicationWindow {
                                 Layout.fillWidth: true
                                 Layout.preferredHeight: width + 68
                                 radius: 18
-                                color: cardHover.hovered ? "#1c1c1c" : "#111111"
+                                color: cardHover.hovered ? Theme.bgOverlay : Theme.bgRaised
                                 Behavior on color  {
                                     ColorAnimation {
                                         duration: 140
@@ -574,7 +586,7 @@ ApplicationWindow {
                     selectByMouse: true
                     leftPadding: 20
                     background: Rectangle {
-                        color: "#161616"
+                        color: Theme.bgRaised
                         radius: 13
                         border.width: searchField.activeFocus ? 1 : 0
                         border.color: "#606060"
@@ -728,7 +740,7 @@ ApplicationWindow {
                         anchors.centerIn: parent
                         visible: parent.count === 0 && !root.st.searchBusy
                         text: "Search for something you love"
-                        color: "#777777"
+                        color: Theme.accentBase
                     }
                 }
             }
@@ -913,7 +925,7 @@ ApplicationWindow {
                 Label {
                     visible: parent.count === 0
                     anchors.centerIn: parent
-                    color: "#777777"
+                    color: Theme.accentBase
                     text: "Your library is ready for music. Import audio or sign in."
                     wrapMode: Text.WordWrap
                 }
@@ -983,7 +995,7 @@ ApplicationWindow {
                 RowLayout {
                     Text {
                         text: "Discover something new"
-                        color: "#888888"
+                        color: Theme.fgSecondary
                         Layout.fillWidth: true
                     }
                     ActionButton {
@@ -1023,13 +1035,13 @@ ApplicationWindow {
                 }
                 Text {
                     text: "Keep your devices on the same network to listen together."
-                    color: "#818181"
+                    color: Theme.fgSecondary
                 }
                 Rectangle {
                     Layout.fillWidth: true
                     implicitHeight: 95
                     radius: 15
-                    color: "#161616"
+                    color: Theme.bgRaised
                     RowLayout {
                         anchors.fill: parent
                         anchors.margins: 20
@@ -1049,7 +1061,7 @@ ApplicationWindow {
                             }
                             Text {
                                 text: root.st.local ? "Selected for playback" : "Move playback here"
-                                color: "#888888"
+                                color: Theme.fgSecondary
                                 font.pixelSize: 12
                             }
                         }
@@ -1090,7 +1102,7 @@ ApplicationWindow {
                             anchors.margins: 18
                             Text {
                                 text: "▯"
-                                color: "#bbbbbb"
+                                color: Theme.fgSecondary
                                 font.pixelSize: 32
                             }
                             ColumnLayout {
@@ -1106,7 +1118,7 @@ ApplicationWindow {
                                           modelData.playingHere ? "Playing here" :
                                           modelData.playbackHere ? "Playback paused here" :
                                           modelData.hasPlayback ? "In a playback session" : modelData.host
-                                    color: "#777777"
+                                    color: Theme.accentBase
                                     font.pixelSize: 12
                                 }
                             }
@@ -1124,7 +1136,7 @@ ApplicationWindow {
                         visible: parent.count === 0
                         anchors.centerIn: parent
                         text: "Open Velune on another device to see it here."
-                        color: "#777777"
+                        color: Theme.accentBase
                     }
                 }
                 ActionButton {
@@ -1147,13 +1159,13 @@ ApplicationWindow {
                 }
                 Text {
                     text: "Choose or change your downloads folder in Settings → Storage."
-                    color: "#aaaaaa"
+                    color: Theme.fgSecondary
                     wrapMode: Text.WrapAnywhere
                     Layout.fillWidth: true
                 }
                 Text {
                     text: "Completed songs are ready to play offline."
-                    color: "#777777"
+                    color: Theme.accentBase
                     wrapMode: Text.WordWrap
                     Layout.fillWidth: true
                 }
@@ -1175,7 +1187,7 @@ ApplicationWindow {
                     }
                     Text {
                         text: root.downloads.scanning ? "Scanning… " + (root.downloads.scanned || 0) + " files" : (root.downloads.items || []).length + " songs · " + ((root.downloads.bytes || 0) / 1048576).toFixed(1) + " MB"
-                        color: "#999999"
+                        color: Theme.fgSecondary
                     }
                 }
                 Text {
@@ -1206,7 +1218,7 @@ ApplicationWindow {
                             elide: Text.ElideRight
                             Layout.fillWidth: true
                         }
-                        Text { text: modelData.status; color: "#999999" }
+                        Text { text: modelData.status; color: Theme.fgSecondary }
                         ActionButton {
                             text: "Retry"
                             visible: modelData.status.indexOf("Failed") === 0
@@ -1222,7 +1234,7 @@ ApplicationWindow {
                 Text {
                     text: "Use a song’s menu to download it, or choose Download all inside a collection."
                     visible: (root.downloads.items || []).length === 0 && !root.downloads.scanning
-                    color: "#777777"
+                    color: Theme.accentBase
                     wrapMode: Text.WordWrap
                     Layout.fillWidth: true
                 }
@@ -1265,7 +1277,7 @@ ApplicationWindow {
             anchors.bottom: parent.bottom
             height: 128
             radius: 24
-            color: "#111111"
+            color: Theme.bgRaised
             Rectangle {
                 anchors.bottom: parent.bottom
                 width: parent.width
@@ -1300,7 +1312,7 @@ ApplicationWindow {
                         }
                         Text {
                             text: root.song.artist || "Choose something to listen to"
-                            color: "#828282"
+                            color: Theme.fgSecondary
                             font.pixelSize: 12
                             elide: Text.ElideRight
                             Layout.fillWidth: true
@@ -1365,7 +1377,7 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         Text {
                             text: root.time(seek.pressed ? seek.value : root.playbackPosition)
-                            color: "#777777"
+                            color: Theme.accentBase
                             font.pixelSize: 10
                         }
                         Slider {
@@ -1409,7 +1421,7 @@ ApplicationWindow {
                                     width: seek.visualPosition * parent.width
                                     height: parent.height
                                     radius: 2
-                                    color: "#dddddd"
+                                    color: Theme.fgPrimary
                                 }
                             }
                             handle: Rectangle {
@@ -1424,7 +1436,7 @@ ApplicationWindow {
                         }
                         Text {
                             text: root.time(root.pb.duration)
-                            color: "#777777"
+                            color: Theme.accentBase
                             font.pixelSize: 10
                         }
                     }
@@ -1783,7 +1795,7 @@ ApplicationWindow {
             signal menuRequested()
             implicitHeight: 64
             radius: 5
-            color: queueHover.hovered ? "#202020" : "transparent"
+            color: queueHover.hovered ? Theme.bgElevated : "transparent"
             HoverHandler { id: queueHover }
             TapHandler { onTapped: queueTrack.activated() }
             TapHandler {
@@ -1807,7 +1819,7 @@ ApplicationWindow {
                     Text {
                         Layout.fillWidth: true
                         text: queueTrack.entry.title || "Untitled"
-                        color: queueTrack.current ? "#1ed760" : "#eeeeee"
+                        color: queueTrack.current ? Theme.accentBase : Theme.fgPrimary
                         font.pixelSize: 14
                         elide: Text.ElideRight
                     }
@@ -1816,7 +1828,7 @@ ApplicationWindow {
                         text: queueTrack.entry.artist || (queueTrack.entry.artists || []).map(function(a) {
                             return typeof a === "string" ? a : a.name || "";
                         }).join(", ")
-                        color: "#aaaaaa"
+                        color: Theme.fgSecondary
                         font.pixelSize: 13
                         elide: Text.ElideRight
                     }
@@ -1841,9 +1853,9 @@ ApplicationWindow {
             anchors.bottomMargin: 8
             width: Math.min(400, root.viewW * 0.32)
             radius: 8
-            color: "#111111"
+            color: Theme.bgRaised
             border.width: 1
-            border.color: "#262626"
+            border.color: Theme.bgElevated
             property bool showRecent: false
             readonly property int nextIndex: Math.max(0, (root.pb.index ?? -1) + 1)
             readonly property var upcoming: (root.pb.queue || []).slice(nextIndex)
@@ -1876,7 +1888,7 @@ ApplicationWindow {
                                     anchors.right: parent.right
                                     anchors.bottom: parent.bottom
                                     height: 2
-                                    color: "#1ed760"
+                                    color: Theme.accentBase
                                     visible: queueTab.selected
                                 }
                             }
@@ -1904,7 +1916,7 @@ ApplicationWindow {
                         Text {
                             visible: !queuePanel.showRecent
                             text: "Now playing"
-                            color: "#eeeeee"
+                            color: Theme.fgPrimary
                             font.pixelSize: 15
                             font.bold: true
                             topPadding: 12
@@ -1920,7 +1932,7 @@ ApplicationWindow {
                         Text {
                             visible: !queuePanel.showRecent && !root.song.id
                             text: "No song playing"
-                            color: "#aaaaaa"
+                            color: Theme.fgSecondary
                             bottomPadding: 12
                         }
                         RowLayout {
@@ -1929,7 +1941,7 @@ ApplicationWindow {
                             Text {
                                 Layout.fillWidth: true
                                 text: queuePanel.showRecent ? "Recently played" : "Next up"
-                                color: "#eeeeee"
+                                color: Theme.fgPrimary
                                 font.pixelSize: 15
                                 font.bold: true
                             }
@@ -1958,7 +1970,7 @@ ApplicationWindow {
                         width: queueList.width
                         visible: queueList.count === 0
                         text: queuePanel.showRecent ? "No recently played songs" : "No more songs in the queue"
-                        color: "#888888"
+                        color: Theme.fgSecondary
                         font.pixelSize: 13
                         wrapMode: Text.WordWrap
                         padding: 4
@@ -2026,7 +2038,7 @@ ApplicationWindow {
                         font.pixelSize: (root.st.preferences || {}).lyricsFontSize || 18
                         lineHeight: (root.st.preferences || {}).lyricsLineHeight || 1.4
                         font.bold: ListView.isCurrentItem
-                        color: ListView.isCurrentItem ? "white" : "#999999"
+                        color: ListView.isCurrentItem ? "white" : Theme.fgSecondary
                     }
                 }
                 ScrollView {
@@ -2041,7 +2053,7 @@ ApplicationWindow {
                         lineHeight: (root.st.preferences || {}).lyricsLineHeight || 1.4
                         wrapMode: Text.WordWrap
                         textFormat: Text.PlainText
-                        color: "#dddddd"
+                        color: Theme.fgPrimary
                     }
                 }
             }

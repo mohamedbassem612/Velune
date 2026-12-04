@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtWebEngine
+import Velune 1.0
 
 ApplicationWindow {
     id: window
@@ -12,7 +13,7 @@ ApplicationWindow {
     minimumHeight: 500
     title: "Velune — Sign in to YouTube Music"
     color: "#080808"
-    palette.window: "#111111"
+    palette.window: Theme.bgRaised
     palette.windowText: "white"
     palette.buttonText: "white"
     palette.button: "#222222"
@@ -48,7 +49,7 @@ ApplicationWindow {
             Label {
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
-                color: "#bbbbbb"
+                color: Theme.fgSecondary
                 text: "Complete Google sign-in here. This window closes after Velune verifies your YouTube Music account. If Google refuses the embedded browser, your account stays disconnected."
             }
             Button {
