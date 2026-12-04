@@ -144,6 +144,7 @@ qt_add_qml_module(velune
         qml/components/feedback/LoadingSkeleton.qml
         qml/components/feedback/EmptyState.qml
         qml/shell/AppTitleBar.qml
+        qml/shell/AppSidebar.qml
         qml/theme/Theme.qml
         qml/theme/Metrics.qml
         qml/theme/Motion.qml
