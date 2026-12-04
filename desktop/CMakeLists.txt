@@ -149,6 +149,7 @@ qt_add_qml_module(velune
         qml/shell/PlayerBar.qml
         qml/shell/QueuePanel.qml
         qml/shell/OverlayHost.qml
+        qml/shell/AppDialogs.qml
         qml/theme/Theme.qml
         qml/theme/Metrics.qml
         qml/theme/Motion.qml
