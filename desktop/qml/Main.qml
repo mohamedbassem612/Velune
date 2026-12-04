@@ -169,122 +169,41 @@ ApplicationWindow {
                     root.searchInput.forceActiveFocus();
             }
         }
-        Rectangle {
+        AppSidebar {
+            id: appSidebar
+
             width: root.sideWidth
             anchors.top: parent.top
             anchors.bottom: player.top
-            color: "#070707"
-            Rectangle {
-                anchors.right: parent.right
-                height: parent.height
-                width: 1
-                color: "#151515"
+
+            currentPage: root.page
+
+            statusText: root.st.connected
+                        ? root.st.renderer
+                        : (root.st.connection || "This computer")
+
+            accountText: root.st.loginPending
+                         ? "Cancel sign-in"
+                         : root.st.loggedIn
+                           ? (root.st.account || "Account")
+                           : "Sign in"
+
+            loginPending: root.st.loginPending
+
+            onNavigationRequested: function(page) {
+                root.navigate(page)
             }
-            ColumnLayout {
-                anchors.fill: parent
-                anchors.margins: root.compactHeight ? 18 : 25
-                spacing: root.compactHeight ? 5 : 10
-                RowLayout {
-                    Layout.topMargin: root.compactHeight ? 4 : 12
-                    Layout.bottomMargin: root.compactHeight ? 14 : 38
-                    spacing: 13
-                    Image {
-                        source: "qrc:/assets/velune.svg"
-                        sourceSize.width: 34
-                        sourceSize.height: 34
-                        Layout.preferredWidth: 34
-                        Layout.preferredHeight: 34
-                    }
-                    Text {
-                        text: "velune"
-                        color: "white"
-                        font.pixelSize: 29
-                        font.weight: Font.DemiBold
-                        font.letterSpacing: -1
-                    }
-                }
-                Repeater {
-                    model: [{
-                            "name": "Home",
-                            "icon": "home"
-                        }, {
-                            "name": "Search",
-                            "icon": "search"
-                        }, {
-                            "name": "Explore",
-                            "icon": "explore"
-                        }, {
-                            "name": "Library",
-                            "icon": "library"
-                        }, {
-                            "name": "Downloads",
-                            "icon": "download"
-                        }, {
-                            "name": "Available devices",
-                            "icon": "devices"
-                        }, {
-                            "name": "Settings",
-                            "icon": "settings"
-                        }]
-                    delegate: ActionButton {
-                        id: navButton
-                        required property var modelData
-                        Layout.fillWidth: true
-                        implicitHeight: root.compactHeight ? 40 : 49
-                        text: modelData.name
-                        selected: root.page === modelData.name
-                        onClicked: {
-                            if (modelData.name === "Settings") root.settingsCategory = "All";
-                            root.navigate(modelData.name);
-                        }
-                        contentItem: RowLayout {
-                            spacing: 14
-                            GraphicIcon {
-                                Layout.leftMargin: 10
-                                Layout.preferredWidth: 18
-                                Layout.preferredHeight: 18
-                                name: navButton.modelData.icon
-                                opacity: navButton.selected || navButton.hovered ? 1 : 0.6
-                            }
-                            Text {
-                                Layout.fillWidth: true
-                                text: navButton.text
-                                color: navButton.selected || navButton.hovered ? "white" : "#898989"
-                                font.pixelSize: 15
-                                verticalAlignment: Text.AlignVCenter
-                            }
-                        }
-                    }
-                }
-                Item {
-                    Layout.fillHeight: true
-                }
-                Rectangle {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 1
-                    color: "#1c1c1c"
-                    Layout.bottomMargin: root.compactHeight ? 6 : 12
-                }
-                RowLayout {
-                    Rectangle {
-                        Layout.preferredWidth: 6
-                        Layout.preferredHeight: 6
-                        radius: 3
-                        color: "#cfcfcf"
-                    }
-                    Text {
-                        text: root.st.connected ? root.st.renderer : (root.st.connection || "This computer")
-                        color: "#989898"
-                        font.pixelSize: 12
-                        Layout.fillWidth: true
-                        elide: Text.ElideRight
-                    }
-                }
-                ActionButton {
-                    text: root.st.loginPending ? "Cancel sign-in" : root.st.loggedIn ? (root.st.account || "Account") : "Sign in"
-                    Layout.fillWidth: true
-                    onClicked: root.st.loggedIn ? root.navigate("Settings") : backend.action("login")
-                }
+
+            onSettingsRequested: {
+                root.settingsCategory = "All"
+                root.navigate("Settings")
+            }
+
+            onLoginRequested: {
+                if (root.st.loggedIn)
+                    root.navigate("Settings")
+                else
+                    backend.action("login")
             }
         }
         Item {

@@ -7,21 +7,13 @@ Rectangle {
     id: root
 
     property string currentPage: "Home"
-
-    property var libraryItems: [
-        { text: "Playlists", iconName: "playlist", page: "Playlists" },
-        { text: "Albums", iconName: "library", page: "Albums" },
-        { text: "Artists", iconName: "library", page: "Artists" },
-        { text: "Songs", iconName: "library", page: "Songs" }
-    ]
-
-    property var collectionItems: [
-        { text: "Favorites", iconName: "heart", page: "Favorites" },
-        { text: "Recently Played", iconName: "refresh", page: "Recently Played" },
-        { text: "Downloads", iconName: "download", page: "Downloads" }
-    ]
+    property string statusText: "This computer"
+    property string accountText: "Sign in"
+    property bool loginPending: false
 
     signal navigationRequested(string page)
+    signal loginRequested()
+    signal settingsRequested()
 
     color: Theme.bgBase
 
@@ -37,112 +29,88 @@ Rectangle {
 
         spacing: Metrics.space4
 
-        // Main navigation
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.topMargin: Metrics.space3
+            Layout.bottomMargin: Metrics.space6
+
+            spacing: Metrics.space3
+
+            Image {
+                source: "qrc:/assets/velune.svg"
+                sourceSize.width: 34
+                sourceSize.height: 34
+                Layout.preferredWidth: 34
+                Layout.preferredHeight: 34
+            }
+
+            Text {
+                text: "velune"
+                color: Theme.fgPrimary
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontDisplayS
+                font.weight: Theme.weightSemiBold
+                Layout.fillWidth: true
+                verticalAlignment: Text.AlignVCenter
+            }
+        }
 
         SidebarSection {
             Layout.fillWidth: true
-
-            title: "DISCOVER"
             itemSpacing: Metrics.space1
-            titleSpacing: Metrics.space2
 
             NavigationItem {
                 Layout.fillWidth: true
-
                 text: "Home"
                 iconName: "home"
                 hint: "Home"
                 selected: root.currentPage === "Home"
-
                 onClicked: root.navigationRequested("Home")
             }
 
             NavigationItem {
                 Layout.fillWidth: true
+                text: "Search"
+                iconName: "search"
+                hint: "Search"
+                selected: root.currentPage === "Search"
+                onClicked: root.navigationRequested("Search")
+            }
 
+            NavigationItem {
+                Layout.fillWidth: true
                 text: "Explore"
                 iconName: "explore"
                 hint: "Explore"
                 selected: root.currentPage === "Explore"
-
                 onClicked: root.navigationRequested("Explore")
             }
 
             NavigationItem {
                 Layout.fillWidth: true
-
-                text: "Search"
-                iconName: "search"
-                hint: "Search"
-                selected: root.currentPage === "Search"
-
-                onClicked: root.navigationRequested("Search")
+                text: "Library"
+                iconName: "library"
+                hint: "Library"
+                selected: root.currentPage === "Library"
+                onClicked: root.navigationRequested("Library")
             }
-        }
 
-        Rectangle {
-            Layout.fillWidth: true
-            implicitHeight: 1
-            color: Theme.borderSubtle
-        }
-
-        // Library navigation
-
-        SidebarSection {
-            Layout.fillWidth: true
-
-            title: "YOUR LIBRARY"
-            itemSpacing: Metrics.space1
-            titleSpacing: Metrics.space2
-
-            Repeater {
-                model: root.libraryItems
-
-                NavigationItem {
-                    required property var modelData
-
-                    Layout.fillWidth: true
-
-                    text: modelData.text
-                    iconName: modelData.iconName
-                    hint: modelData.text
-                    selected: root.currentPage === modelData.page
-
-                    onClicked: root.navigationRequested(modelData.page)
-                }
+            NavigationItem {
+                Layout.fillWidth: true
+                text: "Downloads"
+                iconName: "download"
+                hint: "Downloads"
+                selected: root.currentPage === "Downloads"
+                onClicked: root.navigationRequested("Downloads")
             }
-        }
 
-        Rectangle {
-            Layout.fillWidth: true
-            implicitHeight: 1
-            color: Theme.borderSubtle
-        }
-
-        // Collection navigation
-
-        SidebarSection {
-            Layout.fillWidth: true
-
-            title: "COLLECTION"
-            itemSpacing: Metrics.space1
-            titleSpacing: Metrics.space2
-
-            Repeater {
-                model: root.collectionItems
-
-                NavigationItem {
-                    required property var modelData
-
-                    Layout.fillWidth: true
-
-                    text: modelData.text
-                    iconName: modelData.iconName
-                    hint: modelData.text
-                    selected: root.currentPage === modelData.page
-
-                    onClicked: root.navigationRequested(modelData.page)
-                }
+            NavigationItem {
+                Layout.fillWidth: true
+                text: "Available devices"
+                iconName: "devices"
+                hint: "Available devices"
+                selected: root.currentPage === "Available devices"
+                onClicked: root.navigationRequested("Available devices")
             }
         }
 
@@ -156,17 +124,41 @@ Rectangle {
             color: Theme.borderSubtle
         }
 
-        // Settings
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: Metrics.space2
+
+            Rectangle {
+                Layout.preferredWidth: Metrics.space2
+                Layout.preferredHeight: Metrics.space2
+                radius: Metrics.radiusCircle
+                color: Theme.fgSecondary
+            }
+
+            Text {
+                Layout.fillWidth: true
+                text: root.statusText
+                color: Theme.fgSecondary
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontSecondary
+                elide: Text.ElideRight
+                verticalAlignment: Text.AlignVCenter
+            }
+        }
 
         NavigationItem {
             Layout.fillWidth: true
-
             text: "Settings"
             iconName: "settings"
             hint: "Settings"
             selected: root.currentPage === "Settings"
+            onClicked: root.settingsRequested()
+        }
 
-            onClicked: root.navigationRequested("Settings")
+        ActionButton {
+            Layout.fillWidth: true
+            text: root.accountText
+            onClicked: root.loginRequested()
         }
     }
 }
