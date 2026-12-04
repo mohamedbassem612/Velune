@@ -124,6 +124,7 @@ qt_add_qml_module(velune
     VERSION 1.0
     RESOURCE_PREFIX /
     QML_FILES
+        qml/components/buttons/ToggleButton.qml
         qml/theme/Theme.qml
         qml/theme/Metrics.qml
         qml/theme/Motion.qml
