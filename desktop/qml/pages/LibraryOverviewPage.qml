@@ -15,6 +15,9 @@ Item {
     property var menuItem: function(item) {}
     property var navigate: function(name) {}
     property var libraryFilter: function(section, scope) {}
+    property var createAction: function() {}
+    property var importAction: function() {}
+    property var refreshAction: function() {}
 
     property real horizontalPadding: Metrics.pageHorizontalPadding
     property real sectionSpacing: Metrics.sectionSpacing
@@ -79,6 +82,21 @@ Item {
                     font.family: Theme.fontFamily
                     font.pixelSize: Theme.fontBody
                 }
+            }
+
+            ActionButton {
+                text: "New playlist"
+                onClicked: root.createAction()
+            }
+
+            ActionButton {
+                text: "Import audio"
+                onClicked: root.importAction()
+            }
+
+            ActionButton {
+                text: "Refresh"
+                onClicked: root.refreshAction()
             }
 
             ActionButton {

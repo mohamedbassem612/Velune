@@ -270,7 +270,7 @@ ApplicationWindow {
 
                     sourceComponent: root.page === "Home" ? homePage : root.page === "LibraryOverview" ? shadeOverviewPage : root.page === "LibraryShade" ? libraryShadePage : root.page === "Artist" ? artistPage : root.page === "Collection" ? collectionPage
                                      : root.page === "Search" ? searchPage
-                                     : root.page === "Library" ? (root.libraryOverview ? libraryOverviewPage : libraryPage)
+                                     : root.page === "Library" ? (root.libraryOverview ? shadeOverviewPage : libraryShadePage)
                                      : root.page === "Available devices" ? devicesPage
                                      : root.page === "Settings" ? settingsPage
                                      : root.page === "Downloads" ? downloadsPage
@@ -308,18 +308,32 @@ ApplicationWindow {
         id: shadeOverviewPage
         LibraryOverviewPage {
             st: root.st
-            overview: root.libraryOverviewInfo
-            sections: root.librarySections
-            items: root.libraryOverviewItems
+            overview: ({ "title": "Your Library" })
+            property var pls: (root.st.playlists || []).filter(function(item) { return item.kind === "playlist"; })
+            items: pls
+            sections: [{ "id": "playlists", "title": "Playlists", "scope": "all", "items": pls, "showAll": true }]
             openItem: function(item) { root.openItem(item) }
             playItems: function(items, index) { root.playItems(items, index) }
             menuItem: function(item) { root.menuItem(item) }
-            navigate: function(name) { root.navigate(name) }
-            libraryFilter: function(section, scope) {
-                root.librarySelectedSection = section
-                root.librarySelectedScope = scope
-                backend.action("library", { "section": section, "scope": scope })
+            navigate: function(name) {
+                if (name === "LibraryShade") {
+                    root.libraryOverview = false
+                } else {
+                    root.navigate(name)
+                }
             }
+            libraryFilter: function(section, scope) {
+                root.section = "songs"
+                root.scope = scope
+                root.libraryFilter()
+            }
+            createAction: function() {
+                root.selectedItem = {}
+                playlistTitle.text = ""
+                playlistEditor.open()
+            }
+            importAction: function() { importDialog.open() }
+            refreshAction: function() { backend.action("refresh") }
         }
     }
 
@@ -327,25 +341,50 @@ ApplicationWindow {
         id: libraryShadePage
         LibraryShadePage {
             st: root.st
-            items: root.libraryItems
-            sections: root.librarySections
-            filters: root.libraryFilters
-            sortOptions: root.librarySortOptions
-            selectedSection: root.librarySelectedSection
-            selectedScope: root.librarySelectedScope
-            selectedSort: root.librarySelectedSort
-            selectedView: root.librarySelectedView
+            sections: [
+                { "label": "Songs", "value": "songs" },
+                { "label": "Albums", "value": "albums" },
+                { "label": "Artists", "value": "artists" },
+                { "label": "Playlists", "value": "playlists" },
+                { "label": "History", "value": "history" },
+                { "label": "Top", "value": "top" },
+                { "label": "Cached", "value": "cached" }
+            ]
+            filters: [
+                { "label": "All", "value": "all" },
+                { "label": "Liked", "value": "liked" },
+                { "label": "Offline", "value": "offline" },
+                { "label": "Fully offline", "value": "fullOffline" }
+            ]
+            sortOptions: [
+                { "label": "Recently added", "value": "added" },
+                { "label": "Title", "value": "name" },
+                { "label": "Artist", "value": "artist" },
+                { "label": "Most played", "value": "playTime" },
+                { "label": "Duration", "value": "duration" }
+            ]
+            selectedSection: root.section
+            selectedScope: root.scope
+            selectedSort: "added"
+            selectedView: root.grid ? "grid" : "list"
+            items: root.st.library || []
             openItem: function(item) { root.openItem(item) }
             playItems: function(items, index) { root.playItems(items, index) }
             menuItem: function(item) { root.menuItem(item) }
-            navigate: function(name) { root.navigate(name) }
-            libraryFilter: function(section, scope) {
-                root.librarySelectedSection = section
-                root.librarySelectedScope = scope
-                backend.action("library", { "section": section, "scope": scope })
+            navigate: function(name) {
+                if (name === "LibraryOverview") {
+                    root.libraryOverview = true
+                } else {
+                    root.navigate(name)
+                }
             }
-            sortChanged: function(sort) { root.librarySelectedSort = sort }
-            viewChanged: function(view) { root.librarySelectedView = view }
+            libraryFilter: function(section, scope) {
+                root.section = section
+                root.scope = scope
+                root.libraryFilter()
+            }
+            sortChanged: function(sort) { backend.action("library", { "sort": sort }) }
+            viewChanged: function(view) { root.grid = (view === "grid") }
         }
     }
 

@@ -139,11 +139,11 @@ Item {
                     text: root.field(modelData, "title",
                                      root.field(modelData, "label", ""))
                     selected: root.selectedSection ===
-                              root.field(modelData, "id", "")
+                              root.field(modelData, "value", "")
                     visible: text.length > 0
 
                     onClicked: {
-                        const id = root.field(modelData, "id", "")
+                        const id = root.field(modelData, "value", "")
                         root.applyFilter(id, root.selectedScope)
                     }
                 }
@@ -162,11 +162,11 @@ Item {
                     text: root.field(modelData, "title",
                                      root.field(modelData, "label", ""))
                     selected: root.selectedScope ===
-                              root.field(modelData, "id", "")
+                              root.field(modelData, "value", "")
                     visible: text.length > 0
 
                     onClicked: {
-                        const id = root.field(modelData, "id", "")
+                        const id = root.field(modelData, "value", "")
                         root.applyFilter(root.selectedSection, id)
                     }
                 }
@@ -202,13 +202,13 @@ Item {
                     if (index < 0 || index >= root.sortOptions.length)
                         return
                     root.selectSort(
-                        root.field(root.sortOptions[index], "id", "")
+                        root.field(root.sortOptions[index], "value", "")
                     )
                 }
 
                 Component.onCompleted: {
                     for (let i = 0; i < root.sortOptions.length; ++i) {
-                        if (root.field(root.sortOptions[i], "id", "") ===
+                        if (root.field(root.sortOptions[i], "value", "") ===
                                 root.selectedSort) {
                             currentIndex = i
                             break
