@@ -123,6 +123,7 @@ set_source_files_properties(
     qml/components/media/TrackRow.qml
         qml/components/panels/Surface.qml
         qml/components/panels/ContextMenu.qml
+        qml/components/panels/PopupPanel.qml
     PROPERTIES QT_QML_SOURCE_TYPENAME MediaTrackRow
 )
 
@@ -141,6 +142,7 @@ qt_add_qml_module(velune
         qml/components/media/TrackRow.qml
         qml/components/panels/Surface.qml
         qml/components/panels/ContextMenu.qml
+        qml/components/panels/PopupPanel.qml
         qml/theme/Theme.qml
         qml/theme/Metrics.qml
         qml/theme/Motion.qml
