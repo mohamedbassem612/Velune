@@ -146,6 +146,7 @@ qt_add_qml_module(velune
         qml/shell/AppTitleBar.qml
         qml/shell/AppSidebar.qml
         qml/shell/MainContent.qml
+        qml/shell/PlayerBar.qml
         qml/theme/Theme.qml
         qml/theme/Metrics.qml
         qml/theme/Motion.qml
