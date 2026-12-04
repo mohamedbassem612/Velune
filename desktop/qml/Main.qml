@@ -263,36 +263,31 @@ ApplicationWindow {
             }
         }
         Component {
-            id: homePage
+        id: homePage
 
-            HomePage {
-                homeModel: root.st.home || []
-
-                navigatePage: function(name) {
-                    root.navigate(name)
-                }
-
-                openItem: function(item) {
-                    root.openItem(item)
-                }
-
-                setSection: function(value) {
-                    root.section = value
-                }
-
-                setScope: function(value) {
-                    root.scope = value
-                }
-
-                applyLibraryFilter: function() {
-                    root.libraryFilter()
-                }
-
-                setLibraryOverview: function(value) {
-                    root.libraryOverview = value
-                }
-            }
+        HomePage {
+            homeModel: root.st.home || []
+            currentSong: root.song
+            isPlaying: !!root.pb.playing
+            heroItem: root.st.homeHero || ({})
+            quickItems: root.st.homeQuickItems || []
+            shelves: root.st.homeShelves || []
+            recentlyPlayed: root.st.recentlyPlayed || []
+            newReleases: root.st.newReleases || []
+            forYou: root.st.forYou || []
+            concerts: root.st.concerts || []
+            upcoming: root.st.upcoming || []
+            podcastItems: root.st.podcasts || []
+            radioItems: root.st.radio || []
+            navigatePage: function(name) { root.navigate(name) }
+            openItem: function(item) { root.openItem(item) }
+            setSection: function(value) { root.section = value }
+            setScope: function(value) { root.scope = value }
+            applyLibraryFilter: function() { root.libraryFilter() }
+            setLibraryOverview: function(value) { root.libraryOverview = value }
+            togglePlayback: function() { backend.action(root.pb.playing ? "pause" : "resume") }
         }
+    }
         Component {
             id: searchPage
 
