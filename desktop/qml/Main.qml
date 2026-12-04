@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Dialogs
+import Velune 1.0
 
 ApplicationWindow {
     id: root
@@ -292,60 +293,16 @@ ApplicationWindow {
             anchors.right: parent.right
             anchors.top: parent.top
             anchors.bottom: player.top
-            Rectangle {
+            AppTitleBar {
                 id: titlebar
-                height: 68
+            
                 width: parent.width
-                color: "#050505"
-                DragHandler {
-                    target: null
-                    onActiveChanged: if (active)
-                        root.startSystemMove()
-                }
-                TapHandler {
-                    onDoubleTapped: root.visibility === Window.Maximized ? root.showNormal() : root.showMaximized()
-                }
-                RowLayout {
-                    anchors.fill: parent
-                    anchors.leftMargin: 28
-                    anchors.rightMargin: 15
-                    spacing: 8
-                    ActionButton {
-                        text: "‹"
-                        font.pixelSize: 25
-                        hint: "Home"
-                        onClicked: root.navigate("Home")
-                    }
-                    Text {
-                        text: root.page
-                        color: "#777777"
-                        font.pixelSize: 13
-                    }
-                    Item {
-                        Layout.fillWidth: true
-                    }
-                    Text {
-                        text: "0.3.0"
-                        color: "#555555"
-                        font.pixelSize: 11
-                        Layout.rightMargin: 15
-                    }
-                    ActionButton {
-                        text: "−"
-                        hint: "Minimize"
-                        onClicked: root.showMinimized()
-                    }
-                    ActionButton {
-                        text: "□"
-                        hint: "Maximize"
-                        onClicked: root.visibility === Window.Maximized ? root.showNormal() : root.showMaximized()
-                    }
-                    ActionButton {
-                        text: "×"
-                        hint: "Close"
-                        onClicked: root.close()
-                    }
-                }
+                height: 68
+            
+                appWindow: root
+                currentPage: root.page
+            
+                onHomeRequested: root.navigate("Home")
             }
             Loader {
                 id: content
