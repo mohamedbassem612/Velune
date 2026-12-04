@@ -1151,292 +1151,81 @@ ApplicationWindow {
                 onToggleFullScreen: root.visibility === Window.FullScreen ? root.showNormal() : root.showFullScreen()
             }
         }
-        Rectangle {
+        PlayerBar {
             id: player
+
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.bottom: parent.bottom
+
             height: 128
-            radius: 24
-            color: "#111111"
-            Rectangle {
-                anchors.bottom: parent.bottom
-                width: parent.width
-                height: 28
-                color: parent.color
+
+            st: root.st
+            pb: root.pb
+            song: root.song
+            playbackPosition: root.playbackPosition
+            viewWidth: root.viewW
+            queueOpen: root.queueOpen
+
+            timeFormatter: function(value) {
+                return root.time(value)
             }
-            RowLayout {
-                anchors.fill: parent
-                anchors.leftMargin: 28
-                anchors.rightMargin: 28
-                spacing: 20
-                RowLayout {
-                    Layout.preferredWidth: Math.max(270, root.viewW * .27)
-                    spacing: 15
-                    Artwork {
-                        source: root.song.artwork || ""
-                        visible: !(root.st.preferences || {}).hidePlayerArtwork
-                        Layout.preferredWidth: 76
-                        Layout.preferredHeight: 76
-                        radius: 13
-                    }
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: 7
-                        Text {
-                            text: root.song.title || "No song playing"
-                            color: "white"
-                            font.pixelSize: 14
-                            font.weight: Font.DemiBold
-                            elide: Text.ElideRight
-                            Layout.fillWidth: true
-                        }
-                        Text {
-                            text: root.song.artist || "Choose something to listen to"
-                            color: "#828282"
-                            font.pixelSize: 12
-                            elide: Text.ElideRight
-                            Layout.fillWidth: true
-                        }
-                    }
-                    ActionButton {
-                        text: root.song.liked ? "♥" : "♡"
-                        enabled: !!root.song.id
-                        hint: "Like song"
-                        onClicked: backend.action("like", {
-                                "item": root.song
-                            })
-                    }
-                }
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    spacing: 2
-                    RowLayout {
-                        Layout.alignment: Qt.AlignHCenter
-                        spacing: 15
-                        ActionButton {
-                            text: "⤨"
-                            selected: root.pb.shuffle || false
-                            hint: "Shuffle"
-                            onClicked: backend.action("command", {
-                                    "name": "shuffle",
-                                    "enabled": !root.pb.shuffle
-                                })
-                        }
-                        ActionButton {
-                            text: "◀│"
-                            hint: "Previous"
-                            onClicked: backend.action("previous")
-                        }
-                        ActionButton {
-                            text: root.pb.playing ? "Ⅱ" : "▶"
-                            hint: "Play or pause"
-                            primary: true
-                            radius: 28
-                            implicitWidth: 55
-                            implicitHeight: 55
-                            font.pixelSize: 21
-                            onClicked: backend.action(root.pb.playing ? "pause" : "resume")
-                        }
-                        ActionButton {
-                            text: "│▶"
-                            hint: "Next"
-                            onClicked: backend.action("next")
-                        }
-                        ActionButton {
-                            text: root.pb.repeat === 1 ? "↻¹" : "↻"
-                            selected: (root.pb.repeat || 0) !== 0
-                            hint: "Repeat"
-                            onClicked: backend.action("command", {
-                                    "name": "repeat",
-                                    "mode": ((root.pb.repeat || 0) + 1) % 3
-                                })
-                        }
-                    }
-                    RowLayout {
-                        spacing: 10
-                        Layout.fillWidth: true
-                        Text {
-                            text: root.time(seek.pressed ? seek.value : root.playbackPosition)
-                            color: "#777777"
-                            font.pixelSize: 10
-                        }
-                        Slider {
-                            id: seek
-                            Layout.fillWidth: true
-                            from: 0
-                            to: Math.max(1, root.pb.duration || 0)
-                            enabled: (root.pb.duration || 0) > 0 && (!root.st.hasTarget || root.st.connected)
-                            property bool dragged: false
-                            property string trackAtPress: ""
-                            property real requestedPosition: 0
-                            Binding on value {
-                                when: !seek.pressed
-                                value: root.playbackPosition
-                                restoreMode: Binding.RestoreNone
-                            }
-                            onPressedChanged: {
-                                if (pressed) {
-                                    dragged = false
-                                    trackAtPress = root.song.id || ""
-                                } else if (dragged && trackAtPress === root.song.id) {
-                                    backend.action("seek", {"position": requestedPosition})
-                                }
-                            }
-                            onMoved: {
-                                if (pressed) {
-                                    dragged = true
-                                    requestedPosition = value
-                                } else
-                                    backend.action("seek", {"position": value})
-                            }
-                            implicitHeight: 22
-                            background: Rectangle {
-                                x: seek.leftPadding
-                                y: seek.topPadding + seek.availableHeight / 2 - height / 2
-                                width: seek.availableWidth
-                                height: 3
-                                radius: 2
-                                color: "#363636"
-                                Rectangle {
-                                    width: seek.visualPosition * parent.width
-                                    height: parent.height
-                                    radius: 2
-                                    color: "#dddddd"
-                                }
-                            }
-                            handle: Rectangle {
-                                x: seek.leftPadding + seek.visualPosition * (seek.availableWidth - width)
-                                y: seek.topPadding + seek.availableHeight / 2 - height / 2
-                                width: 10
-                                height: 10
-                                radius: 5
-                                color: "white"
-                                visible: seek.hovered || seek.pressed
-                            }
-                        }
-                        Text {
-                            text: root.time(root.pb.duration)
-                            color: "#777777"
-                            font.pixelSize: 10
-                        }
-                    }
-                }
-                RowLayout {
-                    spacing: 1
-                    Layout.preferredWidth: root.viewW < 1250 ? 205 : 265
-                    Layout.alignment: Qt.AlignRight
-                    ActionButton {
-                        text: "≋"
-                        hint: "Lyrics"
-                        onClicked: {
-                            backend.action("lyrics");
-                            lyrics.open();
-                        }
-                    }
-                    ActionButton {
-                        text: "☷"
-                        hint: "Queue"
-                        selected: root.queueOpen
-                        onClicked: root.queueOpen = !root.queueOpen
-                    }
-                    ActionButton {
-                        text: "▣"
-                        hint: root.st.connected ? root.st.renderer : "Available devices"
-                        onClicked: root.navigate("Available devices")
-                    }
-                    ActionButton {
-                        text: volume.value === 0 ? "◌" : "◖"
-                        hint: "Mute"
-                        enabled: !root.st.hasTarget || (root.pb.deviceVolume || {}).remoteControllable !== false
-                        onClicked: backend.action("volume", {
-                                "value": volume.value === 0 ? 75 : 0
-                            })
-                    }
-                    Slider {
-                        id: volume
-                        enabled: !root.st.hasTarget || (root.pb.deviceVolume || {}).remoteControllable !== false
-                        Layout.fillWidth: true
-                        implicitHeight: 28
-                        from: 0
-                        to: 100
-                        property bool sendPending: false
-                        property int lastSent: -1
-                        // The backend echoes every volume change back as a full playback
-                        // state. While the user is interacting, the handle follows the
-                        // pointer locally and only follows the backend value afterwards.
-                        Binding on value {
-                            when: !volumeArea.pressed && !volumeSend.running && !volumeSettle.running
-                            value: (root.pb.deviceVolume || {}).level === undefined ? 75 : root.pb.deviceVolume.level
-                            restoreMode: Binding.RestoreNone
-                        }
-                        function send() {
-                            const level = Math.round(value)
-                            if (level === lastSent)
-                                return
-                            lastSent = level
-                            backend.action("volume", {
-                                "value": level
-                            })
-                        }
-                        // Keyboard and wheel input still arrive through the Slider itself.
-                        onMoved: send()
-                        // Pointer input: jump straight to the clicked position, then follow the drag.
-                        // Updates are limited to ~20 per second so the backend is not flooded.
-                        Timer {
-                            id: volumeSend
-                            interval: 50
-                            onTriggered: {
-                                if (volume.sendPending) {
-                                    volume.sendPending = false
-                                    volume.send()
-                                    volumeSend.start()
-                                }
-                            }
-                        }
-                        Timer {
-                            id: volumeSettle
-                            interval: 400
-                        }
-                        MouseArea {
-                            id: volumeArea
-                            anchors.fill: parent
-                            enabled: volume.enabled
-                            preventStealing: true
-                            cursorShape: Qt.PointingHandCursor
-                            function setFromPointer(x) {
-                                const handleWidth = volume.handle ? volume.handle.width : 0
-                                const travel = Math.max(1, volume.availableWidth - handleWidth)
-                                const fraction = Math.max(0, Math.min(1, (x - volume.leftPadding - handleWidth / 2) / travel))
-                                volume.value = volume.from + fraction * (volume.to - volume.from)
-                                if (volumeSend.running)
-                                    volume.sendPending = true
-                                else {
-                                    volume.send()
-                                    volumeSend.start()
-                                }
-                            }
-                            onPressed: mouse => {
-                                // The level may have changed elsewhere (mute button, remote device).
-                                volume.lastSent = -1
-                                setFromPointer(mouse.x)
-                            }
-                            onPositionChanged: mouse => {
-                                if (pressed)
-                                    setFromPointer(mouse.x)
-                            }
-                            onReleased: {
-                                volume.sendPending = false
-                                volume.send()
-                                volumeSettle.restart()
-                            }
-                            onCanceled: {
-                                volume.sendPending = false
-                                volumeSettle.restart()
-                            }
-                        }
-                    }
-                }
+
+            onLikeRequested: {
+                backend.action("like", {
+                    "item": root.song
+                })
+            }
+
+            onShuffleRequested: {
+                backend.action("command", {
+                    "name": "shuffle",
+                    "enabled": !root.pb.shuffle
+                })
+            }
+
+            onPreviousRequested: {
+                backend.action("previous")
+            }
+
+            onPlayPauseRequested: {
+                backend.action(root.pb.playing ? "pause" : "resume")
+            }
+
+            onNextRequested: {
+                backend.action("next")
+            }
+
+            onRepeatRequested: {
+                backend.action("command", {
+                    "name": "repeat",
+                    "mode": ((root.pb.repeat || 0) + 1) % 3
+                })
+            }
+
+            onSeekRequested: function(position) {
+                backend.action("seek", {
+                    "position": position
+                })
+            }
+
+            onLyricsRequested: {
+                backend.action("lyrics")
+                lyrics.open()
+            }
+
+            onQueueRequested: {
+                root.queueOpen = !root.queueOpen
+            }
+
+            onDevicesRequested: {
+                root.navigate("Available devices")
+            }
+
+            onVolumeRequested: function(value) {
+                backend.action("volume", {
+                    "value": value
+                })
             }
         }
         Rectangle {

@@ -6,374 +6,386 @@ import Velune 1.0
 Rectangle {
     id: root
 
-    property string trackTitle: ""
-    property string artistName: ""
-    property string artworkSource: ""
-    property string elapsedText: "0:00"
-    property string durationText: "0:00"
+    property var st: ({})
+    property var pb: ({})
+    property var song: ({})
+    property real playbackPosition: 0
+    property real viewWidth: 1440
+    property bool queueOpen: false
+    property var timeFormatter: null
 
-    property real progress: 0.0
-    property real volume: 0.7
-
-    property bool playing: false
-    property bool liked: false
-    property bool shuffleEnabled: false
-    property bool repeatEnabled: false
-
+    signal likeRequested()
+    signal shuffleRequested()
     signal previousRequested()
     signal playPauseRequested()
     signal nextRequested()
-    signal seekRequested(real position)
-    signal volumeRequested(real value)
-    signal likeRequested()
-    signal shuffleRequested()
     signal repeatRequested()
+    signal seekRequested(real position)
+    signal lyricsRequested()
     signal queueRequested()
     signal devicesRequested()
+    signal volumeRequested(real value)
 
-    implicitHeight: Metrics.playerBarHeight
+    anchors.left: parent ? parent.left : undefined
+    anchors.right: parent ? parent.right : undefined
+    anchors.bottom: parent ? parent.bottom : undefined
+
+    height: 128
+    radius: 24
     color: Theme.bgSurface
 
+    function formatTime(value) {
+        return root.timeFormatter
+                ? root.timeFormatter(value)
+                : "0:00"
+    }
+
     Rectangle {
-        anchors.top: parent.top
+        anchors.bottom: parent.bottom
         width: parent.width
-        height: 1
-        color: Theme.borderSubtle
+        height: 28
+        color: parent.color
     }
 
     RowLayout {
         anchors.fill: parent
-        anchors.leftMargin: Metrics.playerBarPaddingX
-        anchors.rightMargin: Metrics.playerBarPaddingX
-        spacing: Metrics.space4
+        anchors.leftMargin: 28
+        anchors.rightMargin: 28
+        spacing: 20
 
         RowLayout {
-            Layout.preferredWidth: Metrics.nowPlayingArtworkColumnWidth
-            Layout.minimumWidth: Metrics.nowPlayingArtworkColumnWidth
-            spacing: Metrics.space3
+            Layout.preferredWidth: Math.max(270, root.viewWidth * 0.27)
+            spacing: 15
 
-            Rectangle {
-                Layout.preferredWidth: Metrics.miniPlayerArtworkSize
-                Layout.preferredHeight: Metrics.miniPlayerArtworkSize
-                radius: Metrics.radiusArtwork
-                color: Theme.bgElevated
-                clip: true
-
-                Image {
-                    anchors.fill: parent
-                    source: root.artworkSource
-                    fillMode: Image.PreserveAspectCrop
-                    asynchronous: true
-                    visible: status === Image.Ready
-                }
-
-                Text {
-                    anchors.centerIn: parent
-                    visible: root.artworkSource.length === 0
-                    text: "♪"
-                    color: Theme.fgTertiary
-                    font.pixelSize: Theme.fontTitle
-                }
+            Artwork {
+                source: root.song.artwork || ""
+                visible: !(root.st.preferences || {}).hidePlayerArtwork
+                Layout.preferredWidth: 76
+                Layout.preferredHeight: 76
+                radius: 13
             }
 
             ColumnLayout {
                 Layout.fillWidth: true
-                spacing: Metrics.space1
+                spacing: 7
 
                 Text {
-                    Layout.fillWidth: true
-                    text: root.trackTitle
+                    text: root.song.title || "No song playing"
                     color: Theme.fgPrimary
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.fontSecondary
-                    font.weight: Theme.weightMedium
+                    font.pixelSize: 14
+                    font.weight: Theme.weightSemiBold
                     elide: Text.ElideRight
+                    Layout.fillWidth: true
                 }
 
                 Text {
-                    Layout.fillWidth: true
-                    text: root.artistName
+                    text: root.song.artist || "Choose something to listen to"
                     color: Theme.fgSecondary
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.fontSmall
+                    font.pixelSize: 12
                     elide: Text.ElideRight
+                    Layout.fillWidth: true
                 }
             }
 
-            ToolButton {
-                Layout.preferredWidth: Metrics.buttonIconOnlySmall
-                Layout.preferredHeight: Metrics.buttonIconOnlySmall
-                text: root.liked ? "♥" : "♡"
+            ActionButton {
+                text: root.song.liked ? "♥" : "♡"
+                enabled: !!root.song.id
+                hint: "Like song"
                 onClicked: root.likeRequested()
-
-                contentItem: Text {
-                    text: parent.text
-                    color: root.liked ? Theme.accentBase : Theme.fgSecondary
-                    font.pixelSize: Theme.fontBodyLarge
-                    horizontalAlignment: Text.AlignHCenter
-                    verticalAlignment: Text.AlignVCenter
-                }
-
-                background: Rectangle {
-                    color: parent.hovered ? Theme.hoverOverlay : "transparent"
-                    radius: Metrics.radiusCircle
-                }
             }
-        }
-
-        Item {
-            Layout.fillWidth: true
         }
 
         ColumnLayout {
             Layout.fillWidth: true
-            Layout.maximumWidth: 560
-            spacing: Metrics.space2
+            spacing: 2
 
             RowLayout {
                 Layout.alignment: Qt.AlignHCenter
-                spacing: Metrics.space3
+                spacing: 15
 
-                ToolButton {
-                    text: "⇄"
-                    checkable: true
-                    checked: root.shuffleEnabled
+                ActionButton {
+                    text: "⤨"
+                    selected: root.pb.shuffle || false
+                    hint: "Shuffle"
                     onClicked: root.shuffleRequested()
-
-                    contentItem: Text {
-                        text: parent.text
-                        color: parent.checked ? Theme.accentBase : Theme.fgSecondary
-                        font.pixelSize: Theme.fontBodyLarge
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
-                    }
-
-                    background: Rectangle {
-                        color: parent.hovered ? Theme.hoverOverlay : "transparent"
-                        radius: Metrics.radiusCircle
-                    }
                 }
 
-                ToolButton {
-                    text: "|◀"
+                ActionButton {
+                    text: "◀│"
+                    hint: "Previous"
                     onClicked: root.previousRequested()
-
-                    contentItem: Text {
-                        text: parent.text
-                        color: parent.hovered ? Theme.fgPrimary : Theme.fgSecondary
-                        font.pixelSize: Theme.fontBodyLarge
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
-                    }
-
-                    background: Rectangle {
-                        color: parent.hovered ? Theme.hoverOverlay : "transparent"
-                        radius: Metrics.radiusCircle
-                    }
                 }
 
-                ToolButton {
-                    Layout.preferredWidth: Metrics.playerPlayButtonSize
-                    Layout.preferredHeight: Metrics.playerPlayButtonSize
-                    text: root.playing ? "Ⅱ" : "▶"
+                ActionButton {
+                    text: root.pb.playing ? "Ⅱ" : "▶"
+                    hint: "Play or pause"
+                    primary: true
+                    radius: 28
+                    implicitWidth: 55
+                    implicitHeight: 55
+                    font.pixelSize: 21
                     onClicked: root.playPauseRequested()
-
-                    contentItem: Text {
-                        text: parent.text
-                        color: Theme.fgInverse
-                        font.pixelSize: Theme.fontBodyLarge
-                        font.weight: Theme.weightBold
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
-                    }
-
-                    background: Rectangle {
-                        color: parent.hovered ? Theme.accentHover : Theme.accentBase
-                        radius: Metrics.radiusCircle
-                    }
                 }
 
-                ToolButton {
-                    text: "▶|"
+                ActionButton {
+                    text: "│▶"
+                    hint: "Next"
                     onClicked: root.nextRequested()
-
-                    contentItem: Text {
-                        text: parent.text
-                        color: parent.hovered ? Theme.fgPrimary : Theme.fgSecondary
-                        font.pixelSize: Theme.fontBodyLarge
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
-                    }
-
-                    background: Rectangle {
-                        color: parent.hovered ? Theme.hoverOverlay : "transparent"
-                        radius: Metrics.radiusCircle
-                    }
                 }
 
-                ToolButton {
-                    text: "↻"
-                    checkable: true
-                    checked: root.repeatEnabled
+                ActionButton {
+                    text: root.pb.repeat === 1 ? "↻¹" : "↻"
+                    selected: (root.pb.repeat || 0) !== 0
+                    hint: "Repeat"
                     onClicked: root.repeatRequested()
-
-                    contentItem: Text {
-                        text: parent.text
-                        color: parent.checked ? Theme.accentBase : Theme.fgSecondary
-                        font.pixelSize: Theme.fontBodyLarge
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
-                    }
-
-                    background: Rectangle {
-                        color: parent.hovered ? Theme.hoverOverlay : "transparent"
-                        radius: Metrics.radiusCircle
-                    }
                 }
             }
 
             RowLayout {
+                spacing: 10
                 Layout.fillWidth: true
-                spacing: Metrics.space2
 
                 Text {
-                    text: root.elapsedText
+                    text: root.formatTime(
+                              seek.pressed
+                              ? seek.value
+                              : root.playbackPosition)
                     color: Theme.fgTertiary
-                    font.family: Theme.monoFontFamily
-                    font.pixelSize: Theme.fontSmall
+                    font.pixelSize: 10
                 }
 
                 Slider {
-                    id: seekSlider
+                    id: seek
+
                     Layout.fillWidth: true
+
                     from: 0
-                    to: 1
-                    value: root.progress
-                    onMoved: root.seekRequested(value)
+                    to: Math.max(1, root.pb.duration || 0)
+
+                    enabled: (root.pb.duration || 0) > 0
+                             && (!root.st.hasTarget || root.st.connected)
+
+                    property bool dragged: false
+                    property string trackAtPress: ""
+                    property real requestedPosition: 0
+
+                    Binding on value {
+                        when: !seek.pressed
+                        value: root.playbackPosition
+                        restoreMode: Binding.RestoreNone
+                    }
+
+                    onPressedChanged: {
+                        if (pressed) {
+                            dragged = false
+                            trackAtPress = root.song.id || ""
+                        } else if (dragged
+                                   && trackAtPress === root.song.id) {
+                            root.seekRequested(requestedPosition)
+                        }
+                    }
+
+                    onMoved: {
+                        if (pressed) {
+                            dragged = true
+                            requestedPosition = value
+                        } else {
+                            root.seekRequested(value)
+                        }
+                    }
+
+                    implicitHeight: 22
 
                     background: Rectangle {
-                        x: seekSlider.leftPadding
-                        y: seekSlider.topPadding
-                           + seekSlider.availableHeight / 2
+                        x: seek.leftPadding
+                        y: seek.topPadding
+                           + seek.availableHeight / 2
                            - height / 2
-                        width: seekSlider.availableWidth
-                        height: Metrics.playerSeekTrackHeight
-                        radius: Metrics.radiusCircle
+                        width: seek.availableWidth
+                        height: 3
+                        radius: 2
                         color: Theme.borderDefault
 
                         Rectangle {
-                            width: parent.width * seekSlider.visualPosition
+                            width: seek.visualPosition * parent.width
                             height: parent.height
-                            radius: parent.radius
-                            color: Theme.accentBase
+                            radius: 2
+                            color: Theme.fgPrimary
                         }
                     }
 
                     handle: Rectangle {
-                        x: seekSlider.leftPadding
-                           + seekSlider.visualPosition
-                           * (seekSlider.availableWidth - width)
-                        y: seekSlider.topPadding
-                           + seekSlider.availableHeight / 2
+                        x: seek.leftPadding
+                           + seek.visualPosition
+                           * (seek.availableWidth - width)
+                        y: seek.topPadding
+                           + seek.availableHeight / 2
                            - height / 2
-                        width: Metrics.playerSeekHandleSize
-                        height: Metrics.playerSeekHandleSize
-                        radius: Metrics.radiusCircle
+                        width: 10
+                        height: 10
+                        radius: 5
                         color: Theme.fgPrimary
+                        visible: seek.hovered || seek.pressed
                     }
                 }
 
                 Text {
-                    text: root.durationText
+                    text: root.formatTime(root.pb.duration || 0)
                     color: Theme.fgTertiary
-                    font.family: Theme.monoFontFamily
-                    font.pixelSize: Theme.fontSmall
+                    font.pixelSize: 10
                 }
             }
-        }
-
-        Item {
-            Layout.fillWidth: true
         }
 
         RowLayout {
-            Layout.preferredWidth: Metrics.nowPlayingArtworkColumnWidth
-            Layout.minimumWidth: Metrics.nowPlayingArtworkColumnWidth
-            spacing: Metrics.space2
+            spacing: 1
+            Layout.preferredWidth: root.viewWidth < 1250 ? 205 : 265
+            Layout.alignment: Qt.AlignRight
 
-            ToolButton {
-                text: "▤"
-                onClicked: root.queueRequested()
-
-                contentItem: Text {
-                    text: parent.text
-                    color: parent.hovered ? Theme.fgPrimary : Theme.fgSecondary
-                    font.pixelSize: Theme.fontBodyLarge
-                    horizontalAlignment: Text.AlignHCenter
-                    verticalAlignment: Text.AlignVCenter
-                }
-
-                background: Rectangle {
-                    color: parent.hovered ? Theme.hoverOverlay : "transparent"
-                    radius: Metrics.radiusCircle
-                }
+            ActionButton {
+                text: "≋"
+                hint: "Lyrics"
+                onClicked: root.lyricsRequested()
             }
 
-            ToolButton {
-                text: "⌁"
+            ActionButton {
+                text: "☷"
+                hint: "Queue"
+                selected: root.queueOpen
+                onClicked: root.queueRequested()
+            }
+
+            ActionButton {
+                text: "▣"
+                hint: root.st.connected
+                      ? root.st.renderer
+                      : "Available devices"
                 onClicked: root.devicesRequested()
+            }
 
-                contentItem: Text {
-                    text: parent.text
-                    color: parent.hovered ? Theme.fgPrimary : Theme.fgSecondary
-                    font.pixelSize: Theme.fontBodyLarge
-                    horizontalAlignment: Text.AlignHCenter
-                    verticalAlignment: Text.AlignVCenter
-                }
+            ActionButton {
+                text: volume.value === 0 ? "◌" : "◖"
+                hint: "Mute"
+                enabled: !root.st.hasTarget
+                         || (root.pb.deviceVolume || {}).remoteControllable !== false
 
-                background: Rectangle {
-                    color: parent.hovered ? Theme.hoverOverlay : "transparent"
-                    radius: Metrics.radiusCircle
+                onClicked: {
+                    root.volumeRequested(
+                        volume.value === 0 ? 75 : 0)
                 }
             }
 
             Slider {
-                id: volumeSlider
+                id: volume
+
+                enabled: !root.st.hasTarget
+                         || (root.pb.deviceVolume || {}).remoteControllable !== false
+
                 Layout.fillWidth: true
+                implicitHeight: 28
+
                 from: 0
-                to: 1
-                value: root.volume
-                onMoved: root.volumeRequested(value)
+                to: 100
 
-                background: Rectangle {
-                    x: volumeSlider.leftPadding
-                    y: volumeSlider.topPadding
-                       + volumeSlider.availableHeight / 2
-                       - height / 2
-                    width: volumeSlider.availableWidth
-                    height: Metrics.sliderTrackHeight
-                    radius: Metrics.radiusCircle
-                    color: Theme.borderDefault
+                property bool sendPending: false
+                property int lastSent: -1
 
-                    Rectangle {
-                        width: parent.width * volumeSlider.visualPosition
-                        height: parent.height
-                        radius: parent.radius
-                        color: Theme.fgSecondary
+                Binding on value {
+                    when: !volumeArea.pressed
+                          && !volumeSend.running
+                          && !volumeSettle.running
+
+                    value: (root.pb.deviceVolume || {}).level === undefined
+                           ? 75
+                           : root.pb.deviceVolume.level
+
+                    restoreMode: Binding.RestoreNone
+                }
+
+                function send() {
+                    const level = Math.round(value)
+
+                    if (level === lastSent)
+                        return
+
+                    lastSent = level
+                    root.volumeRequested(level)
+                }
+
+                onMoved: send()
+
+                Timer {
+                    id: volumeSend
+                    interval: 50
+
+                    onTriggered: {
+                        if (volume.sendPending) {
+                            volume.sendPending = false
+                            volume.send()
+                            volumeSend.start()
+                        }
                     }
                 }
 
-                handle: Rectangle {
-                    x: volumeSlider.leftPadding
-                       + volumeSlider.visualPosition
-                       * (volumeSlider.availableWidth - width)
-                    y: volumeSlider.topPadding
-                       + volumeSlider.availableHeight / 2
-                       - height / 2
-                    width: Metrics.sliderHandleSize
-                    height: Metrics.sliderHandleSize
-                    radius: Metrics.radiusCircle
-                    color: Theme.fgPrimary
+                Timer {
+                    id: volumeSettle
+                    interval: 400
+                }
+
+                MouseArea {
+                    id: volumeArea
+
+                    anchors.fill: parent
+                    enabled: volume.enabled
+                    preventStealing: true
+                    cursorShape: Qt.PointingHandCursor
+
+                    function setFromPointer(x) {
+                        const handleWidth = volume.handle
+                                             ? volume.handle.width : 0
+
+                        const travel = Math.max(
+                                           1,
+                                           volume.availableWidth - handleWidth)
+
+                        const fraction = Math.max(
+                                            0,
+                                            Math.min(
+                                                1,
+                                                (x - volume.leftPadding
+                                                 - handleWidth / 2) / travel))
+
+                        volume.value = volume.from
+                                       + fraction * (volume.to - volume.from)
+
+                        if (volumeSend.running) {
+                            volume.sendPending = true
+                        } else {
+                            volume.send()
+                            volumeSend.start()
+                        }
+                    }
+
+                    onPressed: mouse => {
+                        volume.lastSent = -1
+                        setFromPointer(mouse.x)
+                    }
+
+                    onPositionChanged: mouse => {
+                        if (pressed)
+                            setFromPointer(mouse.x)
+                    }
+
+                    onReleased: {
+                        volume.sendPending = false
+                        volume.send()
+                        volumeSettle.restart()
+                    }
+
+                    onCanceled: {
+                        volume.sendPending = false
+                        volumeSettle.restart()
+                    }
                 }
             }
         }
