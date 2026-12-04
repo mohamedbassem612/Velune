@@ -18,9 +18,6 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
 
 find_package(Qt6 6.4 REQUIRED COMPONENTS Core Gui Network Qml Quick QuickControls2 WebEngineQuick)
-if(WIN32)
-    find_package(Qt6 6.4 REQUIRED COMPONENTS Widgets)
-endif()
 find_package(OpenSSL REQUIRED)
 find_package(Qt6Keychain REQUIRED)
 
@@ -99,15 +96,16 @@ if(WIN32)
 endif()
 
 # Separate process: the GUI starts this after it exits.
-# On Windows it displays a small Qt Widgets progress window while applying
-# the update. On Linux it remains a Qt Core helper without a Widgets dependency.
+# It is a Qt Core application on every platform. On Windows it shows a small native
+# Win32 progress window (src/UpdaterWindowWin.h) while applying the update, so it does not
+# depend on Qt Widgets/Gui DLLs or a Qt platform plugin from the directory it is replacing.
 add_executable(velune-updater-helper
     src/UpdaterHelper.cpp
 )
 target_link_libraries(velune-updater-helper PRIVATE Qt6::Core)
 
 if(WIN32)
-    target_link_libraries(velune-updater-helper PRIVATE Qt6::Widgets)
+    target_link_libraries(velune-updater-helper PRIVATE comctl32 user32 gdi32)
     target_compile_definitions(velune-updater-helper PRIVATE
         WINVER=0x0A00
         _WIN32_WINNT=0x0A00

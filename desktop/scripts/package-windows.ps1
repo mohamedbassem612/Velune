@@ -28,13 +28,6 @@ Copy-Item "$openssl/bin/libcrypto-3-x64.dll", "$openssl/bin/libssl-3-x64.dll" $p
 
 & "$qt/bin/windeployqt.exe" --release --no-compiler-runtime --include-plugins 'qsvg,qsvgicon' --qmldir "$desktop/qml" "$package/velune.exe" "$package/velune-login.exe"
 
-# velune-updater-helper.exe is the only target that links Qt6::Widgets (progress window).
-# velune.exe and velune-login.exe do not, so the run above never stages Qt6Widgets.dll or
-# the widgets style plugin. Without them the helper dies at load time with
-# "Qt6Widgets.dll was not found" and the update silently never applies.
-# Deploy it explicitly; shared DLLs and plugins already staged are left in place.
-& "$qt/bin/windeployqt.exe" --release --no-compiler-runtime --no-translations "$package/velune-updater-helper.exe"
-
 $assets = @(
     @{
         name = 'mpv'
@@ -107,7 +100,7 @@ Copy-Item "$env:RUNNER_TEMP/qtkeychain/source/COPYING" "$notices/QtKeychain.txt"
 foreach ($path in @(
     'velune.exe', 'velune-login.exe', 'velune-updater-helper.exe', 'native/velune-audio.exe', 'native/lib/mpv-2.dll',
     'native/lib/vulkan-1.dll',
-    'Qt6Core.dll', 'Qt6Widgets.dll', 'platforms/qwindows.dll', 'QtWebEngineProcess.exe',
+    'Qt6Core.dll', 'platforms/qwindows.dll', 'QtWebEngineProcess.exe',
     'tools/ffmpeg.exe', 'tools/yt-dlp.exe', 'tools/deno.exe'
 )) {
     if (!(Test-Path -LiteralPath "$package/$path" -PathType Leaf)) {
@@ -127,13 +120,14 @@ $gui = Start-Process -FilePath "$package/velune.exe" -PassThru
 Start-Sleep -Seconds 10
 if ($gui.HasExited) { throw "velune.exe exited during startup with code $($gui.ExitCode)" }
 Stop-Process -Id $gui.Id -Force
-# The updater helper must load all of its DLLs. Started without arguments it rejects the
-# command line and exits with code 2 before showing any window. A missing DLL instead gives
-# a loader failure code such as 0xC0000135 (-1073741515).
+# The updater helper is a Qt Core program with a native Win32 window: it must start from the
+# package with Qt6Core.dll alone. Started without arguments it rejects the command line and
+# exits with code 2 before showing any window. A missing DLL instead gives a loader failure
+# code such as 0xC0000135 (-1073741515).
 $PSNativeCommandUseErrorActionPreference = $false
 $helper = Start-Process -FilePath "$package/velune-updater-helper.exe" -PassThru -Wait
 $PSNativeCommandUseErrorActionPreference = $true
-if ($helper.ExitCode -ne 2) { throw "velune-updater-helper.exe failed its startup check (exit code $($helper.ExitCode)); a dependency such as Qt6Widgets.dll is probably missing" }
+if ($helper.ExitCode -ne 2) { throw "velune-updater-helper.exe failed its startup check (exit code $($helper.ExitCode)); a DLL it depends on (Qt6Core.dll) is probably missing" }
 $PSNativeCommandUseErrorActionPreference = $false
 $events = 'quit' | & "$package/native/velune-audio.exe" 2>&1
 $audioExitCode = $LASTEXITCODE

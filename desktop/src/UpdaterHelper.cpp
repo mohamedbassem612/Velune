@@ -16,17 +16,16 @@
 #include <QStandardPaths>
 #include <QThread>
 
+// The helper is a Qt Core application on every platform. On Windows its progress window is a
+// native Win32 window (UpdaterWindowWin.h), so it needs no Qt6Widgets/Qt6Gui DLLs and no Qt
+// platform plugin from the installation directory it is busy replacing.
+#include <QCoreApplication>
+
 #ifdef Q_OS_WIN
-#include <QApplication>
-#include <QLabel>
-#include <QProgressBar>
-#include <QPushButton>
-#include <QVBoxLayout>
-#include <QWidget>
 #include <windows.h>
 #include <tlhelp32.h>
+#include "UpdaterWindowWin.h"
 #else
-#include <QCoreApplication>
 #include <signal.h>
 #include <unistd.h>
 #endif
@@ -183,90 +182,33 @@ private:
 };
 
 #ifdef Q_OS_WIN
-class ProgressWindow final : public QWidget {
+class ProgressWindow final {
 public:
-    ProgressWindow() {
-        setWindowTitle(QStringLiteral("Velune Update"));
-        setWindowFlags(Qt::Window
-                       | Qt::WindowStaysOnTopHint
-                       | Qt::CustomizeWindowHint
-                       | Qt::WindowTitleHint);
-        setFixedWidth(420);
-
-        auto *layout = new QVBoxLayout(this);
-        layout->setContentsMargins(18, 16, 18, 16);
-        layout->setSpacing(12);
-
-        m_status = new QLabel(QStringLiteral("Preparing update…"), this);
-        m_status->setWordWrap(true);
-
-        m_progress = new QProgressBar(this);
-        m_progress->setRange(0, 1);
-        m_progress->setValue(0);
-        m_progress->setTextVisible(true);
-        m_progress->setFormat(QStringLiteral("%v / %m files"));
-
-        m_close = new QPushButton(QStringLiteral("Close"), this);
-        m_close->setVisible(false);
-        QObject::connect(m_close, &QPushButton::clicked, this, &QWidget::close);
-
-        layout->addWidget(m_status);
-        layout->addWidget(m_progress);
-        layout->addWidget(m_close);
-
-        setMinimumHeight(125);
-        show();
-        raise();
-        activateWindow();
-        QApplication::processEvents();
-    }
-
     void setStatus(const QString &status) {
-        m_status->setText(status);
-        QApplication::processEvents();
+        m_dialog.setStatus(status.toStdWString());
     }
 
     void setTotal(int total) {
-        m_progress->setRange(0, qMax(1, total));
-        m_progress->setValue(0);
-        m_progress->setFormat(QStringLiteral("%v / %m files"));
-        QApplication::processEvents();
+        m_dialog.setTotal(total);
     }
 
     void setProgress(int completed, int total, const QString &status) {
-        m_progress->setRange(0, qMax(1, total));
-        m_progress->setValue(qBound(0, completed, qMax(1, total)));
-        m_status->setText(status);
-        QApplication::processEvents();
+        m_dialog.setProgress(completed, total, status.toStdWString());
     }
 
+    // Blocks until the user closes the failure window. The marker stays in place until then,
+    // so the application is never started against a potentially partial install.
     void showFailure(const QString &message) {
-        m_status->setText(
-            QStringLiteral("The update could not be completed.\n\n%1")
-                .arg(message));
-        m_progress->setFormat(QStringLiteral("Update failed"));
-        m_close->setVisible(true);
-        adjustSize();
-        raise();
-        activateWindow();
-        QApplication::processEvents();
-
-        // Keep the marker in place until the user closes the failure window.
-        // The application must not start against a potentially partial install.
-        while (isVisible())
-            QApplication::processEvents(QEventLoop::AllEvents, 100);
+        m_dialog.showFailure(message.toStdWString());
     }
 
     void finishSuccessfully() {
-        setStatus(QStringLiteral("Update complete. Restarting Velune…"));
-        close();
-        QApplication::processEvents();
+        m_dialog.setStatus(L"Update complete. Restarting Velune\u2026");
+        m_dialog.close();
     }
 
 private:
-    QLabel *m_status = nullptr;
-    QProgressBar *m_progress = nullptr;
-    QPushButton *m_close = nullptr;
+    velune_updater::ProgressDialog m_dialog;
 };
 #endif
 
@@ -1641,11 +1583,7 @@ bool performUpdate(const Options &options
 } // namespace
 
 int main(int argc, char *argv[]) {
-#ifdef Q_OS_WIN
-    QApplication application(argc, argv);
-#else
     QCoreApplication application(argc, argv);
-#endif
 
     QCoreApplication::setApplicationName(QStringLiteral("Velune"));
     Logger::instance().initialize();
