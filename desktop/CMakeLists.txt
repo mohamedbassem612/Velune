@@ -157,6 +157,7 @@ qt_add_qml_module(velune
         qml/pages/LibraryBrowsePage.qml
         qml/pages/ExplorePage.qml
         qml/pages/DevicesPage.qml
+        qml/pages/DownloadsPage.qml
         qml/theme/Theme.qml
         qml/theme/Metrics.qml
         qml/theme/Motion.qml

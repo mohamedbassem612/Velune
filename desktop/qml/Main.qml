@@ -407,115 +407,17 @@ ApplicationWindow {
             }
         }
         Component {
-            id: downloadsPage
-            ColumnLayout {
-                spacing: 14
-                Text {
-                    text: "Downloads"
-                    color: "white"
-                    font.pixelSize: 36
-                    font.weight: Font.Bold
-                    Layout.topMargin: 15
-                }
-                Text {
-                    text: "Choose or change your downloads folder in Settings → Storage."
-                    color: "#aaaaaa"
-                    wrapMode: Text.WrapAnywhere
-                    Layout.fillWidth: true
-                }
-                Text {
-                    text: "Completed songs are ready to play offline."
-                    color: "#777777"
-                    wrapMode: Text.WordWrap
-                    Layout.fillWidth: true
-                }
-                RowLayout {
-                    ActionButton {
-                        text: "Storage settings"
-                        onClicked: { root.settingsCategory = "Storage"; root.navigate("Settings"); }
-                    }
-                    ActionButton {
-                        text: "Scan folder"
-                        enabled: !!root.downloads.folder && !root.downloads.scanning && !root.downloads.busy
-                        onClicked: backend.action("downloadScan")
-                    }
-                    BusyIndicator {
-                        running: root.downloads.scanning || false
-                        visible: running
-                        implicitWidth: 28
-                        implicitHeight: 28
-                    }
-                    Text {
-                        text: root.downloads.scanning ? "Scanning… " + (root.downloads.scanned || 0) + " files" : (root.downloads.items || []).length + " songs · " + ((root.downloads.bytes || 0) / 1048576).toFixed(1) + " MB"
-                        color: "#999999"
-                    }
-                }
-                Text {
-                    text: root.downloads.error || ""
-                    visible: text.length > 0
-                    color: "#efab98"
-                    wrapMode: Text.WordWrap
-                    Layout.fillWidth: true
-                }
-                ProgressBar {
-                    visible: root.downloads.busy || false
-                    value: root.downloads.progress || 0
-                    Layout.fillWidth: true
-                }
-                ListView {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: Math.min(180, count * 48)
-                    visible: count > 0
-                    clip: true
-                    model: root.downloads.jobs || []
-                    delegate: RowLayout {
-                        required property var modelData
-                        width: ListView.view.width
-                        height: 48
-                        Text {
-                            text: modelData.title || modelData.id
-                            color: "white"
-                            elide: Text.ElideRight
-                            Layout.fillWidth: true
-                        }
-                        Text { text: modelData.status; color: "#999999" }
-                        ActionButton {
-                            text: "Retry"
-                            visible: modelData.status.indexOf("Failed") === 0
-                            onClicked: root.downloadItems([modelData])
-                        }
-                        ActionButton {
-                            text: modelData.status.indexOf("Failed") === 0 ? "Dismiss" : "Cancel"
-                            onClicked: backend.action("downloadCancel", {"id": modelData.id})
-                        }
-                    }
-                    ScrollBar.vertical: ScrollBar {}
-                }
-                Text {
-                    text: "Use a song’s menu to download it, or choose Download all inside a collection."
-                    visible: (root.downloads.items || []).length === 0 && !root.downloads.scanning
-                    color: "#777777"
-                    wrapMode: Text.WordWrap
-                    Layout.fillWidth: true
-                }
-                ListView {
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    clip: true
-                    model: root.downloads.items || []
-                    delegate: TrackRow {
-                        required property var modelData
-                        required property int index
-                        width: ListView.view.width
-                        entry: modelData
-                        number: index
-                        onActivated: root.playItems(root.downloads.items, index)
-                        onMenuRequested: root.menuItem(modelData)
-                    }
-                    ScrollBar.vertical: ScrollBar {}
-                }
-            }
+        id: downloadsPage
+
+        DownloadsPage {
+            downloads: root.downloads
+            navigatePage: function(name) { root.navigate(name) }
+            setSettingsCategory: function(value) { root.settingsCategory = value }
+            downloadItems: function(items) { root.downloadItems(items) }
+            playItems: function(items, index) { root.playItems(items, index) }
+            menuItem: function(item) { root.menuItem(item) }
         }
+    }
         Component {
             id: settingsPage
             SettingsPage {
