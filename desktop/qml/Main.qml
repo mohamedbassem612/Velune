@@ -295,185 +295,23 @@ ApplicationWindow {
         }
         Component {
             id: searchPage
-            ColumnLayout {
-                function focusSearch() {
-                    searchField.forceActiveFocus();
+
+            SearchPage {
+                id: searchPageInstance
+
+                st: root.st
+                uiScale: root.uiScale
+
+                openItem: function(item) {
+                    root.openItem(item)
                 }
-                spacing: 16
-                Text {
-                    text: "Search"
-                    color: "white"
-                    font.pixelSize: 36
-                    font.weight: Font.Bold
-                    Layout.topMargin: 15
+
+                menuItem: function(item) {
+                    root.menuItem(item)
                 }
-                TextField {
-                    id: searchField
-                    Component.onCompleted: root.searchInput = searchField
-                    Layout.fillWidth: true
-                    implicitHeight: 54
-                    placeholderText: "Songs, artists, albums, playlists"
-                    color: "white"
-                    font.pixelSize: 17
-                    selectByMouse: true
-                    leftPadding: 20
-                    background: Rectangle {
-                        color: "#161616"
-                        radius: 13
-                        border.width: searchField.activeFocus ? 1 : 0
-                        border.color: "#606060"
-                    }
-                    onAccepted: backend.action("search", {
-                            "query": text,
-                            "filter": searchFilter.currentValue,
-                            "source": searchSource.currentValue
-                        })
-                    onTextEdited: suggestionTimer.restart()
-                    Timer {
-                        id: suggestionTimer
-                        interval: 220
-                        onTriggered: backend.action("suggest", {
-                                "query": searchField.text
-                            })
-                    }
-                }
-                RowLayout {
-                    ComboBox {
-                        id: searchFilter
-                        popup.scale: root.uiScale
-                        popup.transformOrigin: Popup.TopLeft
-                        textRole: "label"
-                        valueRole: "value"
-                        model: [{
-                                "label": "Songs",
-                                "value": "songs"
-                            }, {
-                                "label": "All",
-                                "value": "all"
-                            }, {
-                                "label": "Albums",
-                                "value": "albums"
-                            }, {
-                                "label": "Artists",
-                                "value": "artists"
-                            }, {
-                                "label": "Playlists",
-                                "value": "playlists"
-                            }, {
-                                "label": "Videos",
-                                "value": "videos"
-                            }]
-                        onActivated: backend.action("search", {
-                                "query": searchField.text,
-                                "filter": currentValue
-                            })
-                    }
-                    ComboBox {
-                        id: searchSource
-                        popup.scale: root.uiScale
-                        popup.transformOrigin: Popup.TopLeft
-                        textRole: "label"
-                        valueRole: "value"
-                        model: [{
-                                "label": "Online",
-                                "value": "online"
-                            }, {
-                                "label": "My library",
-                                "value": "library"
-                            }, {
-                                "label": "Offline",
-                                "value": "offline"
-                            }]
-                        onActivated: backend.action("search", {
-                                "query": searchField.text,
-                                "source": currentValue
-                            })
-                    }
-                    ActionButton {
-                        text: root.st.searchBusy ? "Searching…" : "Search"
-                        primary: true
-                        onClicked: backend.action("search", {
-                                "query": searchField.text,
-                                "filter": searchFilter.currentValue,
-                                "source": searchSource.currentValue
-                            })
-                    }
-                    Item {
-                        Layout.fillWidth: true
-                    }
-                    BusyIndicator {
-                        running: root.st.searchBusy || false
-                        implicitWidth: 28
-                        implicitHeight: 28
-                    }
-                }
-                Flow {
-                    Layout.fillWidth: true
-                    spacing: 5
-                    visible: searchField.text.length === 0
-                    Repeater {
-                        model: root.st.history || []
-                        delegate: ActionButton {
-                            required property string modelData
-                            text: modelData
-                            onClicked: {
-                                searchField.text = modelData;
-                                backend.action("search", {
-                                        "query": modelData
-                                    });
-                            }
-                            onPressAndHold: backend.action("historyRemove", {
-                                    "query": modelData
-                                })
-                        }
-                    }
-                }
-                Flow {
-                    Layout.fillWidth: true
-                    spacing: 5
-                    visible: searchField.activeFocus && searchField.text.length > 0
-                    Repeater {
-                        model: ((root.st.suggestions || {}).queries || []).slice(0, 5)
-                        delegate: ActionButton {
-                            required property string modelData
-                            text: modelData
-                            onClicked: {
-                                searchField.text = modelData;
-                                backend.action("search", {
-                                        "query": modelData
-                                    });
-                            }
-                        }
-                    }
-                }
-                ListView {
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    clip: true
-                    model: root.st.results || []
-                    spacing: 4
-                    delegate: TrackRow {
-                        required property var modelData
-                        required property int index
-                        width: ListView.view.width
-                        entry: modelData
-                        number: index
-                        onActivated: root.openItem(modelData)
-                        onMenuRequested: root.menuItem(modelData)
-                    }
-                    footer: ActionButton {
-                        text: "Load more"
-                        visible: !!root.st.continuation
-                        onClicked: backend.action("more")
-                    }
-                    ScrollBar.vertical: ScrollBar {
-                    }
-                    Label {
-                        anchors.centerIn: parent
-                        visible: parent.count === 0 && !root.st.searchBusy
-                        text: "Search for something you love"
-                        color: "#777777"
-                    }
+
+                Component.onCompleted: {
+                    root.searchInput = searchPageInstance.searchInput
                 }
             }
         }
