@@ -339,215 +339,47 @@ ApplicationWindow {
         }
         Component {
             id: libraryPage
-            ColumnLayout {
-                spacing: 14
-                RowLayout {
-                    Layout.topMargin: 15
-                    IconButton {
-                        iconName: "back"
-                        hint: "Back to playlists"
-                        onClicked: root.libraryOverview = true
-                    }
-                    Text {
-                        text: "Your library"
-                        color: "white"
-                        font.pixelSize: 36
-                        font.weight: Font.Bold
-                    }
-                    Item {
-                        Layout.fillWidth: true
-                    }
-                    ActionButton {
-                        text: "+ Playlist"
-                        onClicked: {
-                            root.selectedItem = {};
-                            playlistTitle.text = "";
-                            playlistEditor.open();
-                        }
-                    }
-                    ActionButton {
-                        text: "Import"
-                        onClicked: importDialog.open()
-                    }
-                    ActionButton {
-                        text: "↻"
-                        hint: "Refresh library"
-                        onClicked: backend.action("refresh")
-                    }
+
+            LibraryBrowsePage {
+                st: root.st
+                section: root.section
+                scope: root.scope
+                grid: root.grid
+                uiScale: root.uiScale
+                songId: root.song.id
+
+                setLibraryOverview: function(value) {
+                    root.libraryOverview = value
                 }
-                RowLayout {
-                    Repeater {
-                        model: ["songs", "albums", "artists", "playlists", "history", "top", "cached"]
-                        delegate: ActionButton {
-                            required property string modelData
-                            text: modelData.charAt(0).toUpperCase() + modelData.slice(1)
-                            selected: root.section === modelData
-                            onClicked: {
-                                root.section = modelData;
-                                root.libraryFilter();
-                            }
-                        }
-                    }
-                    Item {
-                        Layout.fillWidth: true
-                    }
+
+                setSection: function(value) {
+                    root.section = value
                 }
-                RowLayout {
-                    ComboBox {
-                        popup.scale: root.uiScale
-                        popup.transformOrigin: Popup.TopLeft
-                        textRole: "label"
-                        valueRole: "value"
-                        model: [{
-                                "label": "All",
-                                "value": "all"
-                            }, {
-                                "label": "Liked",
-                                "value": "liked"
-                            }, {
-                                "label": "Offline",
-                                "value": "offline"
-                            }, {
-                                "label": "Fully offline",
-                                "value": "fullOffline"
-                            }]
-                        onActivated: {
-                            root.scope = currentValue;
-                            root.libraryFilter();
-                        }
-                        Component.onCompleted: currentIndex = root.scope === "liked" ? 1 : 0
-                    }
-                    ComboBox {
-                        popup.scale: root.uiScale
-                        popup.transformOrigin: Popup.TopLeft
-                        textRole: "label"
-                        valueRole: "value"
-                        model: [{
-                                "label": "Recently added",
-                                "value": "added"
-                            }, {
-                                "label": "Title",
-                                "value": "name"
-                            }, {
-                                "label": "Artist",
-                                "value": "artist"
-                            }, {
-                                "label": "Most played",
-                                "value": "playTime"
-                            }, {
-                                "label": "Duration",
-                                "value": "duration"
-                            }]
-                        onActivated: backend.action("library", {
-                                "sort": currentValue
-                            })
-                    }
-                    ActionButton {
-                        text: "↑↓"
-                        property bool descending: true
-                        hint: "Reverse sort"
-                        onClicked: {
-                            descending = !descending;
-                            backend.action("library", {
-                                    "descending": descending
-                                });
-                        }
-                    }
-                    Item {
-                        Layout.fillWidth: true
-                    }
-                    Text {
-                        text: (root.st.library || []).length + " items"
-                        color: "#737373"
-                        font.pixelSize: 12
-                    }
-                    ActionButton {
-                        text: root.grid ? "☷" : "▦"
-                        hint: "Toggle layout"
-                        onClicked: backend.action("preferences", {"view": root.grid ? "list" : "grid"})
-                    }
+
+                setScope: function(value) {
+                    root.scope = value
                 }
-                Loader {
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    sourceComponent: root.grid ? libraryGrid : libraryList
+
+                libraryFilter: function() {
+                    root.libraryFilter()
                 }
-            }
-        }
-        Component {
-            id: libraryList
-            ListView {
-                clip: true
-                model: root.st.library || []
-                spacing: 3
-                delegate: TrackRow {
-                    required property var modelData
-                    required property int index
-                    width: ListView.view.width
-                    entry: modelData
-                    number: index
-                    current: root.song.id === modelData.id
-                    onActivated: root.openItem(modelData)
-                    onMenuRequested: root.menuItem(modelData)
+
+                openItem: function(item) {
+                    root.openItem(item)
                 }
-                ScrollBar.vertical: ScrollBar {
+
+                menuItem: function(item) {
+                    root.menuItem(item)
                 }
-                Label {
-                    visible: parent.count === 0
-                    anchors.centerIn: parent
-                    color: "#777777"
-                    text: "Your library is ready for music. Import audio or sign in."
-                    wrapMode: Text.WordWrap
+
+                createPlaylist: function() {
+                    root.selectedItem = {}
+                    playlistTitle.text = ""
+                    playlistEditor.open()
                 }
-            }
-        }
-        Component {
-            id: libraryGrid
-            GridView {
-                id: libraryGridView
-                clip: true
-                model: root.st.library || []
-                cellWidth: width / Math.max(3, Math.floor(width / 200))
-                cellHeight: cellWidth + 55
-                delegate: Item {
-                    required property var modelData
-                    width: libraryGridView.cellWidth
-                    height: libraryGridView.cellHeight
-                    ColumnLayout {
-                        anchors.fill: parent
-                        anchors.margins: 10
-                        spacing: 8
-                        Artwork {
-                            Layout.fillWidth: true
-                            Layout.fillHeight: true
-                            source: modelData.artwork || ""
-                            TapHandler {
-                                onTapped: root.openItem(modelData)
-                            }
-                            TapHandler {
-                                acceptedButtons: Qt.RightButton
-                                onTapped: root.menuItem(modelData)
-                            }
-                        }
-                        RowLayout {
-                            Layout.fillWidth: true
-                            Text {
-                                text: modelData.title || ""
-                                color: "white"
-                                font.pixelSize: 13
-                                Layout.fillWidth: true
-                                elide: Text.ElideRight
-                            }
-                            ActionButton {
-                                text: "···"
-                                implicitWidth: 30
-                                implicitHeight: 26
-                                onClicked: root.menuItem(modelData)
-                            }
-                        }
-                    }
-                }
-                ScrollBar.vertical: ScrollBar {
+
+                importLibrary: function() {
+                    importDialog.open()
                 }
             }
         }
