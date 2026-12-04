@@ -1,11 +1,10 @@
 import QtQuick
-import Velune 1.0
 
 Rectangle {
     id: art
     property string source: ""
     property string symbol: "♫"
-    color: Theme.bgOverlay
+    color: "#191919"
     radius: 12
     clip: true
     Text {

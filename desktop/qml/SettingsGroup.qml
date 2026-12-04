@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Layouts
-import Velune 1.0
 
 Rectangle {
     id: group
@@ -9,8 +8,8 @@ Rectangle {
     default property alias content: body.data
     Layout.fillWidth: true
     implicitHeight: body.implicitHeight + 36
-    color: Theme.bgRaised
-    border.color: Theme.bgElevated
+    color: "#111111"
+    border.color: "#252525"
     radius: 16
     ColumnLayout {
         id: body
@@ -28,7 +27,7 @@ Rectangle {
         Text {
             text: group.description
             visible: text.length > 0
-            color: Theme.fgSecondary
+            color: "#858585"
             wrapMode: Text.WordWrap
             Layout.fillWidth: true
             font.pixelSize: 12

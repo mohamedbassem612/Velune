@@ -1,7 +1,6 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
-import Velune 1.0
 
 ScrollView {
     id: settings
@@ -51,7 +50,7 @@ ScrollView {
         }
         Text {
             text: "Make Velune feel right for you."
-            color: Theme.fgSecondary
+            color: "#858585"
         }
         TextField {
             id: settingsSearch
@@ -168,7 +167,7 @@ ScrollView {
             }
             RowLayout {
                 Layout.fillWidth: true
-                Text { text: "Content language"; color: Theme.fgPrimary; Layout.fillWidth: true }
+                Text { text: "Content language"; color: "#eeeeee"; Layout.fillWidth: true }
                 TextField {
                     Layout.preferredWidth: 205
                     text: settings.content.language || "en"
@@ -180,7 +179,7 @@ ScrollView {
             }
             RowLayout {
                 Layout.fillWidth: true
-                Text { text: "Content country"; color: Theme.fgPrimary; Layout.fillWidth: true }
+                Text { text: "Content country"; color: "#eeeeee"; Layout.fillWidth: true }
                 TextField {
                     Layout.preferredWidth: 205
                     text: settings.content.country || "US"
@@ -199,7 +198,7 @@ ScrollView {
             description: "Choose where downloaded music is saved. Choose an existing Velune folder to restore your songs."
             Text {
                 text: settings.downloads.folder || "No downloads folder selected"
-                color: Theme.fgPrimary
+                color: "#eeeeee"
                 wrapMode: Text.WrapAnywhere
                 Layout.fillWidth: true
             }
@@ -227,11 +226,11 @@ ScrollView {
             }
             Text {
                 text: (settings.downloads.items || []).length + " downloaded songs · " + ((settings.downloads.bytes || 0) / 1048576).toFixed(1) + " MB"
-                color: Theme.fgSecondary
+                color: "#999999"
             }
             Text {
                 text: "Files stay in your folder after reinstalling. Changing the folder does not move or delete music. Downloads are saved as MP3."
-                color: Theme.fgSecondary
+                color: "#858585"
                 font.pixelSize: 12
                 wrapMode: Text.WordWrap
                 Layout.fillWidth: true
@@ -251,7 +250,7 @@ ScrollView {
             description: "Reusable device audio and artwork. Limits are enforced when playback and transfers are idle. Downloaded MP3 files are kept separately."
             Text {
                 text: "Audio: " + ((settings.cache.audioBytes || 0) / 1048576).toFixed(1) + " MB  ·  Artwork: " + ((settings.cache.imagesBytes || 0) / 1048576).toFixed(1) + " MB  ·  Conversion sources: " + ((settings.cache.temporaryBytes || 0) / 1048576).toFixed(1) + " MB"
-                color: Theme.fgSecondary
+                color: "#aaaaaa"
                 wrapMode: Text.WordWrap
                 Layout.fillWidth: true
             }
@@ -291,7 +290,7 @@ ScrollView {
             }
             Text {
                 text: "Restoring replaces saved library and settings, then restarts Velune. Your current data is kept as a recovery snapshot. Choose your downloads folder again on a new computer."
-                color: Theme.fgSecondary
+                color: "#858585"
                 font.pixelSize: 12
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
@@ -324,7 +323,7 @@ ScrollView {
             Text {
                 visible: backend.updateAvailable
                 text: "Velune " + backend.updateStatus
-                color: Theme.fgSecondary
+                color: "#aaaaaa"
                 wrapMode: Text.WordWrap
                 Layout.fillWidth: true
             }
@@ -356,7 +355,7 @@ ScrollView {
             }
             Text {
                 text: "History controls apply to Velune’s saved history on this computer."
-                color: Theme.fgSecondary
+                color: "#858585"
                 font.pixelSize: 12
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
@@ -368,7 +367,7 @@ ScrollView {
             description: "Velune Desktop " + (settings.appState.version || "")
             Text {
                 text: "Your music, across your devices."
-                color: Theme.fgSecondary
+                color: "#aaaaaa"
             }
         }
         Item { Layout.preferredHeight: 20 }

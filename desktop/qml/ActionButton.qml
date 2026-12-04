@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Controls
-import Velune 1.0
 
 Button {
     id: button
@@ -16,9 +15,9 @@ Button {
     font.pixelSize: 14
     background: Rectangle {
         radius: button.radius
-        color: button.primary ? (button.down ? "#bcbcbc" : button.hovered ? Theme.fgPrimary : "white") : button.down ? "#333333" : button.hovered ? Theme.bgElevated : button.selected ? Theme.bgOverlay : button.normalColor
+        color: button.primary ? (button.down ? "#bcbcbc" : button.hovered ? "#dedede" : "white") : button.down ? "#333333" : button.hovered ? "#242424" : button.selected ? "#1c1c1c" : button.normalColor
         border.width: button.activeFocus ? 1 : 0
-        border.color: Theme.fgSecondary
+        border.color: "#aaaaaa"
         Behavior on color  {
             ColorAnimation {
                 duration: 130
@@ -27,7 +26,7 @@ Button {
     }
     contentItem: Text {
         text: button.text
-        color: !button.enabled ? Theme.fgTertiary : button.primary ? Theme.bgBase : button.selected || button.hovered ? "white" : "#b7b7b7"
+        color: !button.enabled ? "#555555" : button.primary ? "#050505" : button.selected || button.hovered ? "white" : "#b7b7b7"
         font: button.font
         horizontalAlignment: Text.AlignHCenter
         verticalAlignment: Text.AlignVCenter

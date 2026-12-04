@@ -205,7 +205,6 @@ int main(int argc, char **argv)
             "backend",
             &backend);
 
-        engine.addImportPath(QStringLiteral("qrc:/"));
         engine.load(QUrl("qrc:/Velune/qml/Main.qml"));
 
         if (engine.rootObjects().isEmpty()) {

@@ -1,7 +1,6 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
-import Velune 1.0
 
 RowLayout {
     id: row
@@ -16,14 +15,14 @@ RowLayout {
         spacing: 4
         Text {
             text: row.text
-            color: row.enabled ? Theme.fgPrimary : Theme.accentBase
+            color: row.enabled ? "#eeeeee" : "#777777"
             wrapMode: Text.WordWrap
             Layout.fillWidth: true
         }
         Text {
             text: row.description
             visible: text.length > 0
-            color: Theme.fgSecondary
+            color: "#828282"
             font.pixelSize: 12
             wrapMode: Text.WordWrap
             Layout.fillWidth: true
