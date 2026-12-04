@@ -126,6 +126,7 @@ set_source_files_properties(
         qml/components/panels/PopupPanel.qml
         qml/components/feedback/Toast.qml
         qml/components/feedback/LoadingSkeleton.qml
+        qml/components/feedback/EmptyState.qml
     PROPERTIES QT_QML_SOURCE_TYPENAME MediaTrackRow
 )
 
@@ -147,6 +148,7 @@ qt_add_qml_module(velune
         qml/components/panels/PopupPanel.qml
         qml/components/feedback/Toast.qml
         qml/components/feedback/LoadingSkeleton.qml
+        qml/components/feedback/EmptyState.qml
         qml/theme/Theme.qml
         qml/theme/Metrics.qml
         qml/theme/Motion.qml
