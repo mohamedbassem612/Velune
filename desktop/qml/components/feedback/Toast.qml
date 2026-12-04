@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Layouts
 import Velune 1.0
 
 Rectangle {
@@ -12,65 +11,151 @@ Rectangle {
     property string actionText: ""
     property string actionId: ""
 
-    property int toastWidth: Metrics.toastWidth
-    property int toastHeight: Metrics.toastHeight
-    property int horizontalPadding: Metrics.toastPaddingX
-
+    property real toastWidth: Metrics.toastWidth
+    property real toastHeight: Metrics.toastHeight
+    property real horizontalPadding: Metrics.toastPaddingX
     property bool showCloseButton: true
 
     signal actionTriggered(string actionId)
     signal dismissed()
 
-    implicitWidth: toastWidth
-    implicitHeight: toastHeight
-
-    radius: Metrics.radiusToast
-    color: Theme.bgElevated
-
-    border.width: 1
-    border.color: Theme.borderDefault
-
-    opacity: 1
-
     function dismiss() {
-        root.dismissed()
+        if (state === "hidden")
+            return
+
+        state = "hidden"
+        dismissed()
     }
 
-    RowLayout {
+    width: toastWidth
+    height: toastHeight
+
+    radius: Metrics.radiusToast
+    color: Theme.bgSurface
+    border.width: 1
+    border.color: accentColor
+
+    opacity: 1
+    scale: 1
+    visible: opacity > 0
+
+    transformOrigin: Item.Center
+
+    readonly property color accentColor: {
+        switch (type) {
+        case "success":
+            return Theme.statusSuccess
+        case "warning":
+            return Theme.statusWarning
+        case "error":
+            return Theme.statusError
+        default:
+            return Theme.statusInfo
+        }
+    }
+
+    states: [
+        State {
+            name: "hidden"
+
+            PropertyChanges {
+                target: root
+                opacity: 0
+                scale: 0.96
+            }
+        }
+    ]
+
+    transitions: [
+        Transition {
+            to: "hidden"
+
+            ParallelAnimation {
+                NumberAnimation {
+                    target: root
+                    properties: "opacity,scale"
+                    duration: Motion.toastExit
+                    easing.type: Easing.OutCubic
+                }
+            }
+        }
+    ]
+
+    Behavior on opacity {
+        NumberAnimation {
+            duration: Motion.toastExit
+            easing.type: Easing.OutCubic
+        }
+    }
+
+    Behavior on scale {
+        NumberAnimation {
+            duration: Motion.toastExit
+            easing.type: Easing.OutCubic
+        }
+    }
+
+    Rectangle {
+        width: 4
+        radius: 2
+        color: root.accentColor
+
+        anchors {
+            left: parent.left
+            top: parent.top
+            bottom: parent.bottom
+            leftMargin: 1
+            topMargin: Metrics.space2
+            bottomMargin: Metrics.space2
+        }
+    }
+
+    Row {
         anchors.fill: parent
         anchors.leftMargin: root.horizontalPadding
         anchors.rightMargin: root.horizontalPadding
         spacing: Metrics.space3
 
-        Rectangle {
-            Layout.alignment: Qt.AlignVCenter
-            Layout.preferredWidth: Metrics.space1
-            Layout.preferredHeight: parent.height * 0.55
+        Item {
+            width: Metrics.space7
+            height: parent.height
 
-            radius: Metrics.radiusCircle
-            color: {
-                switch (root.type) {
-                case "success": return Theme.statusSuccess
-                case "warning": return Theme.statusWarning
-                case "error": return Theme.statusError
-                case "offline": return Theme.statusOffline
-                default: return Theme.statusInfo
+            Text {
+                anchors.centerIn: parent
+
+                text: {
+                    switch (root.type) {
+                    case "success": return "✓"
+                    case "warning": return "!"
+                    case "error": return "×"
+                    default: return "i"
+                    }
                 }
+
+                color: root.accentColor
+                font.pixelSize: Theme.fontTitle
+                font.weight: Theme.weightBold
             }
         }
 
-        ColumnLayout {
-            Layout.fillWidth: true
-            Layout.alignment: Qt.AlignVCenter
+        Column {
+            anchors.verticalCenter: parent.verticalCenter
+
+            width: parent.width
+                   - Metrics.space7
+                   - (root.showCloseButton ? Metrics.space7 : 0)
+                   - (root.actionText.length > 0 ? Metrics.toastWidth * 0.22 : 0)
+                   - Metrics.space3 * 2
+
             spacing: Metrics.space1
 
             Text {
-                Layout.fillWidth: true
-
+                width: parent.width
                 visible: root.title.length > 0
-                text: root.title
 
+                text: root.title
                 color: Theme.fgPrimary
+
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontBody
                 font.weight: Theme.weightSemiBold
@@ -79,30 +164,39 @@ Rectangle {
             }
 
             Text {
-                Layout.fillWidth: true
+                width: parent.width
 
                 text: root.message
-
                 color: Theme.fgSecondary
+
                 font.family: Theme.fontFamily
-                font.pixelSize: Theme.fontSecondary
-                font.weight: Theme.weightRegular
+                font.pixelSize: Theme.fontBody
 
                 wrapMode: Text.WordWrap
                 maximumLineCount: 2
                 elide: Text.ElideRight
             }
+        }
+
+        Item {
+            width: root.actionText.length > 0
+                   ? Metrics.toastWidth * 0.22 : 0
+            height: parent.height
+            visible: root.actionText.length > 0
 
             Text {
-                Layout.alignment: Qt.AlignLeft
+                id: actionLabel
 
-                visible: root.actionText.length > 0
+                anchors.centerIn: parent
+
                 text: root.actionText
-
                 color: Theme.accentBase
+
                 font.family: Theme.fontFamily
-                font.pixelSize: Theme.fontSecondary
-                font.weight: Theme.weightMedium
+                font.pixelSize: Theme.fontBody
+                font.weight: Theme.weightSemiBold
+
+                elide: Text.ElideRight
 
                 MouseArea {
                     anchors.fill: parent
@@ -110,74 +204,35 @@ Rectangle {
 
                     onClicked: {
                         root.actionTriggered(root.actionId)
-                        root.dismiss()
                     }
                 }
             }
         }
 
-        ToolButton {
-            Layout.alignment: Qt.AlignTop
-
+        Item {
+            width: root.showCloseButton ? Metrics.space6 : 0
+            height: parent.height
             visible: root.showCloseButton
-            width: Metrics.buttonIconOnlySmall
-            height: Metrics.buttonIconOnlySmall
-            padding: 0
 
-            text: "×"
+            Text {
+                anchors.centerIn: parent
 
-            font.pixelSize: Theme.fontTitle
-            font.weight: Theme.weightRegular
+                text: "×"
+                color: Theme.fgSecondary
+                font.pixelSize: Theme.fontTitle
 
-            contentItem: Text {
-                text: parent.text
-                color: parent.hovered
-                    ? Theme.fgPrimary
-                    : Theme.fgTertiary
+                MouseArea {
+                    anchors.fill: parent
+                    anchors.margins: -6
+                    cursorShape: Qt.PointingHandCursor
 
-                font: parent.font
-                horizontalAlignment: Text.AlignHCenter
-                verticalAlignment: Text.AlignVCenter
-            }
-
-            background: Rectangle {
-                radius: Metrics.radiusCircle
-                color: parent.hovered
-                    ? Theme.hoverOverlay
-                    : "transparent"
-            }
-
-            onClicked: root.dismiss()
-        }
-    }
-
-    enter: Transition {
-        ParallelAnimation {
-            NumberAnimation {
-                property: "opacity"
-                from: 0
-                to: 1
-                duration: Motion.toastEnter
-                easing.type: Motion.easingDecelerate
-            }
-
-            NumberAnimation {
-                property: "y"
-                from: root.y + Metrics.space2
-                to: root.y
-                duration: Motion.toastEnter
-                easing.type: Motion.easingDecelerate
+                    onClicked: root.dismiss()
+                }
             }
         }
     }
 
-    exit: Transition {
-        NumberAnimation {
-            property: "opacity"
-            from: 1
-            to: 0
-            duration: Motion.toastExit
-            easing.type: Motion.easingAccelerate
-        }
+    Component.onCompleted: {
+        state = ""
     }
 }

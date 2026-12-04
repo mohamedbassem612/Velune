@@ -121,12 +121,6 @@ set_source_files_properties(
 )
 set_source_files_properties(
     qml/components/media/TrackRow.qml
-        qml/components/panels/Surface.qml
-        qml/components/panels/ContextMenu.qml
-        qml/components/panels/PopupPanel.qml
-        qml/components/feedback/Toast.qml
-        qml/components/feedback/LoadingSkeleton.qml
-        qml/components/feedback/EmptyState.qml
     PROPERTIES QT_QML_SOURCE_TYPENAME MediaTrackRow
 )
 
@@ -164,6 +158,39 @@ qt_add_qml_module(velune
         qml/SettingsGroup.qml
         qml/SettingsToggle.qml
         qml/SettingsChoice.qml
+)
+
+# Standalone visual/runtime gallery for reusable QML components.
+# Built and launched explicitly; does not replace the production entry point.
+
+qt_add_executable(velune-component-gallery
+    tests/qml/main.cpp
+)
+
+target_link_libraries(velune-component-gallery PRIVATE
+    Qt6::Quick
+    Qt6::QuickControls2
+)
+
+qt_add_qml_module(velune-component-gallery
+    URI Velune
+    VERSION 1.0
+    RESOURCE_PREFIX /component-gallery
+    OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/component-gallery/Velune"
+    QML_FILES
+        qml/theme/Theme.qml
+        qml/theme/Metrics.qml
+        qml/theme/Motion.qml
+
+        qml/components/media/TrackRow.qml
+        qml/components/panels/Surface.qml
+        qml/components/panels/ContextMenu.qml
+        qml/components/panels/PopupPanel.qml
+        qml/components/feedback/Toast.qml
+        qml/components/feedback/LoadingSkeleton.qml
+        qml/components/feedback/EmptyState.qml
+
+        tests/qml/ComponentGallery.qml
 )
 
 qt_add_executable(velune-login src/login/main.cpp)
