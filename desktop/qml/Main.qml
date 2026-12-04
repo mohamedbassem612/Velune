@@ -223,15 +223,32 @@ ApplicationWindow {
             
                 onHomeRequested: root.navigate("Home")
             }
-            Loader {
+            MainContent {
                 id: content
+
                 anchors.top: titlebar.bottom
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.bottom: parent.bottom
+
                 anchors.leftMargin: root.viewW < 1250 ? 28 : 42
-                anchors.rightMargin: root.queueDocked ? queuePanel.width + 20 : (root.viewW < 1250 ? 28 : 42)
-                sourceComponent: root.page === "Home" ? homePage : root.page === "Search" ? searchPage : root.page === "Library" ? (root.libraryOverview ? libraryOverviewPage : libraryPage) : root.page === "Available devices" ? devicesPage : root.page === "Settings" ? settingsPage : root.page === "Downloads" ? downloadsPage : explorePage
+                anchors.rightMargin: root.queueDocked
+                                    ? queuePanel.width + 20
+                                    : (root.viewW < 1250 ? 28 : 42)
+
+                pageKey: root.page
+
+                Loader {
+                    anchors.fill: parent
+
+                    sourceComponent: root.page === "Home" ? homePage
+                                     : root.page === "Search" ? searchPage
+                                     : root.page === "Library" ? (root.libraryOverview ? libraryOverviewPage : libraryPage)
+                                     : root.page === "Available devices" ? devicesPage
+                                     : root.page === "Settings" ? settingsPage
+                                     : root.page === "Downloads" ? downloadsPage
+                                     : explorePage
+                }
             }
         }
         Component {
