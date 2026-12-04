@@ -6,131 +6,77 @@ import Velune 1.0
 Rectangle {
     id: root
 
-    property var queueModel: null
-    property string currentTrackId: ""
-    property string title: "Queue"
-    property bool showHistory: false
+    property var pb: ({})
+    property var st: ({})
+    property var song: ({})
+    property bool showRecent: false
+    property bool trackMenuVisible: false
 
-    signal trackRequested(string trackId)
-    signal removeRequested(string trackId)
-    signal clearRequested()
-    signal closeRequested()
+    property var menuItemHandler: null
+    property var playItemsHandler: null
+
+    readonly property int nextIndex: Math.max(0, (pb.index ?? -1) + 1)
+    readonly property var upcoming: (pb.queue || []).slice(nextIndex)
 
     color: Theme.bgSurface
-    implicitWidth: Metrics.queuePanelWidth
+    border.width: 1
+    border.color: Theme.borderDefault
+    radius: Metrics.radiusSurface
+
+    Shortcut {
+        sequence: "Escape"
+        enabled: root.visible && !root.trackMenuVisible
+        onActivated: root.visible = false
+    }
 
     ColumnLayout {
         anchors.fill: parent
-        spacing: 0
+        anchors.margins: Metrics.space3
+        spacing: Metrics.space4
 
         RowLayout {
             Layout.fillWidth: true
-            Layout.leftMargin: Metrics.space4
-            Layout.rightMargin: Metrics.space3
-            Layout.topMargin: Metrics.space4
-            Layout.bottomMargin: Metrics.space3
+            spacing: Metrics.space3
 
-            Text {
+            Repeater {
+                model: ["Queue", "Recently played"]
+
+                delegate: ActionButton {
+                    id: queueTab
+
+                    required property int index
+                    required property string modelData
+
+                    text: modelData
+                    selected: root.showRecent === (index === 1)
+                    font.bold: true
+                    padding: Metrics.space1
+
+                    onClicked: root.showRecent = index === 1
+
+                    background: Item {
+                        Rectangle {
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.bottom: parent.bottom
+                            height: 2
+                            color: Theme.accentBase
+                            visible: queueTab.selected
+                        }
+                    }
+                }
+            }
+
+            Item {
                 Layout.fillWidth: true
-                text: root.title
-                color: Theme.fgPrimary
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.fontTitle
-                font.weight: Theme.weightSemiBold
-                elide: Text.ElideRight
             }
 
-            ToolButton {
-                text: "⋯"
-                onClicked: menu.open()
-
-                contentItem: Text {
-                    text: parent.text
-                    color: parent.hovered
-                           ? Theme.fgPrimary
-                           : Theme.fgSecondary
-                    font.pixelSize: Theme.fontBodyLarge
-                    horizontalAlignment: Text.AlignHCenter
-                    verticalAlignment: Text.AlignVCenter
-                }
-
-                background: Rectangle {
-                    color: parent.hovered
-                           ? Theme.hoverOverlay
-                           : "transparent"
-                    radius: Metrics.radiusCircle
-                }
-
-                Menu {
-                    id: menu
-
-                    MenuItem {
-                        text: "Clear queue"
-                        onTriggered: root.clearRequested()
-                    }
-
-                    MenuItem {
-                        text: root.showHistory
-                              ? "Show queue"
-                              : "Show history"
-                        onTriggered: root.showHistory = !root.showHistory
-                    }
-                }
-            }
-
-            ToolButton {
+            ActionButton {
                 text: "×"
-                onClicked: root.closeRequested()
-
-                contentItem: Text {
-                    text: parent.text
-                    color: parent.hovered
-                           ? Theme.fgPrimary
-                           : Theme.fgSecondary
-                    font.pixelSize: Theme.fontBodyLarge
-                    horizontalAlignment: Text.AlignHCenter
-                    verticalAlignment: Text.AlignVCenter
-                }
-
-                background: Rectangle {
-                    color: parent.hovered
-                           ? Theme.hoverOverlay
-                           : "transparent"
-                    radius: Metrics.radiusCircle
-                }
-            }
-        }
-
-        Rectangle {
-            Layout.fillWidth: true
-            height: 1
-            color: Theme.borderSubtle
-        }
-
-        RowLayout {
-            Layout.fillWidth: true
-            Layout.leftMargin: Metrics.space4
-            Layout.rightMargin: Metrics.space4
-            Layout.topMargin: Metrics.space3
-            Layout.bottomMargin: Metrics.space3
-            spacing: Metrics.space2
-
-            Text {
-                Layout.fillWidth: true
-                text: root.showHistory ? "Recently played" : "Up next"
-                color: Theme.fgSecondary
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.fontSecondary
-                font.weight: Theme.weightSemiBold
-            }
-
-            Text {
-                text: root.queueModel
-                      ? root.queueModel.count + " tracks"
-                      : "0 tracks"
-                color: Theme.fgTertiary
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.fontSmall
+                hint: "Close queue"
+                font.pixelSize: Theme.fontDisplayS
+                implicitWidth: Metrics.buttonIconOnlySize
+                onClicked: root.visible = false
             }
         }
 
@@ -141,38 +87,199 @@ Rectangle {
             Layout.fillHeight: true
 
             clip: true
-            spacing: Metrics.space1
+            model: root.showRecent
+                   ? (root.st.recentlyPlayed || [])
+                   : root.upcoming
 
-            model: root.queueModel
+            onModelChanged: positionViewAtBeginning()
 
-            delegate: MediaTrackRow {
+            header: Column {
+                width: queueList.width
+                spacing: Metrics.space2
+
+                Text {
+                    visible: !root.showRecent
+                    text: "Now playing"
+                    color: Theme.fgPrimary
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontSectionTitle
+                    font.weight: Theme.weightSemiBold
+                    topPadding: Metrics.space3
+                }
+
+                QueueTrack {
+                    visible: !root.showRecent && !!root.song.id
+                    width: parent.width
+                    entry: root.song
+                    current: true
+
+                    onActivated: {
+                        backend.action(root.pb.playing ? "pause" : "resume")
+                    }
+
+                    onMenuRequested: {
+                        if (root.menuItemHandler)
+                            root.menuItemHandler(root.song, root.pb.index)
+                    }
+                }
+
+                Text {
+                    visible: !root.showRecent && !root.song.id
+                    text: "No song playing"
+                    color: Theme.fgSecondary
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontBody
+                    bottomPadding: Metrics.space3
+                }
+
+                RowLayout {
+                    width: parent.width
+                    height: Metrics.queueRowHeight
+
+                    Text {
+                        Layout.fillWidth: true
+                        text: root.showRecent ? "Recently played" : "Next up"
+                        color: Theme.fgPrimary
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.fontSectionTitle
+                        font.weight: Theme.weightSemiBold
+                    }
+
+                    ActionButton {
+                        visible: !root.showRecent
+                                 && (root.pb.queue || []).length > 0
+                        text: "Clear"
+                        hint: "Clear queue"
+
+                        onClicked: {
+                            backend.action("command", {"name": "clear"})
+                        }
+                    }
+                }
+            }
+
+            delegate: QueueTrack {
                 required property var modelData
+                required property int index
 
                 width: queueList.width
-                track: modelData
-                selected: String(modelData.id) === root.currentTrackId
+                entry: modelData
 
-                onClicked: root.trackRequested(String(modelData.id))
+                onActivated: {
+                    if (root.showRecent) {
+                        if (root.playItemsHandler)
+                            root.playItemsHandler([modelData], 0)
+                    } else {
+                        backend.action("command", {
+                            "name": "seek",
+                            "index": root.nextIndex + index,
+                            "position": 0
+                        })
+                    }
+                }
+
+                onMenuRequested: {
+                    if (root.menuItemHandler) {
+                        root.menuItemHandler(
+                            modelData,
+                            root.showRecent ? -1 : root.nextIndex + index
+                        )
+                    }
+                }
             }
 
-            ScrollBar.vertical: ScrollBar {
-                policy: ScrollBar.AsNeeded
-            }
-
-            EmptyState {
-                anchors.centerIn: parent
+            footer: Text {
+                width: queueList.width
                 visible: queueList.count === 0
-                width: parent.width - Metrics.space6
+                text: root.showRecent
+                      ? "No recently played songs"
+                      : "No more songs in the queue"
+                color: Theme.fgTertiary
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontBody
+                wrapMode: Text.WordWrap
+                padding: Metrics.space1
+            }
 
-                title: root.showHistory
-                       ? "No listening history"
-                       : "Your queue is empty"
+            ScrollBar.vertical: ScrollBar {}
+        }
+    }
 
-                description: root.showHistory
-                             ? "Tracks you play will appear here"
-                             : "Add tracks to keep the music going"
+    component QueueTrack: Rectangle {
+        id: queueTrack
 
-                iconName: "playlist"
+        property var entry: ({})
+        property bool current: false
+
+        signal activated()
+        signal menuRequested()
+
+        implicitHeight: Metrics.queueRowHeight
+        radius: Metrics.radiusControl
+        color: queueHover.hovered ? Theme.hoverOverlay : "transparent"
+
+        HoverHandler {
+            id: queueHover
+        }
+
+        TapHandler {
+            onTapped: queueTrack.activated()
+        }
+
+        TapHandler {
+            acceptedButtons: Qt.RightButton
+            onTapped: queueTrack.menuRequested()
+        }
+
+        RowLayout {
+            anchors.fill: parent
+            anchors.leftMargin: Metrics.space1
+            anchors.rightMargin: Metrics.space1
+            spacing: Metrics.space3
+
+            Artwork {
+                source: queueTrack.entry.artwork
+                        || backend.artwork(queueTrack.entry)
+
+                Layout.preferredWidth: Metrics.queueArtworkSize
+                Layout.preferredHeight: Metrics.queueArtworkSize
+                radius: Metrics.radiusArtwork
+            }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: Metrics.space1
+
+                Text {
+                    Layout.fillWidth: true
+                    text: queueTrack.entry.title || "Untitled"
+                    color: queueTrack.current
+                           ? Theme.accentBase
+                           : Theme.fgPrimary
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontBody
+                    elide: Text.ElideRight
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    text: queueTrack.entry.artist
+                          || (queueTrack.entry.artists || []).map(function(a) {
+                              return typeof a === "string" ? a : a.name || ""
+                          }).join(", ")
+                    color: Theme.fgSecondary
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontSecondary
+                    elide: Text.ElideRight
+                }
+            }
+
+            ActionButton {
+                text: "···"
+                hint: "More"
+                implicitWidth: Metrics.buttonIconOnlySize
+                opacity: queueHover.hovered || hovered || activeFocus ? 1 : 0
+                onClicked: queueTrack.menuRequested()
             }
         }
     }

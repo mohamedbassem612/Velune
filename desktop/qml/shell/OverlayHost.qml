@@ -10,7 +10,6 @@ Item {
 
     property var contextMenuItems: []
     property point contextMenuPosition: Qt.point(0, 0)
-
     property bool contextMenuRequested: false
 
     property bool panelRequested: false
@@ -19,17 +18,12 @@ Item {
     property string panelColor: Theme.bgElevated
 
     property string toastMessage: ""
-    property string toastTitle: ""
-    property string toastType: "info"
-    property string toastActionText: ""
-    property string toastActionId: ""
-
-    property bool toastRequested: false
+    property bool toastVisible: false
+    property real toastMaxWidth: 600
+    property int toastBottomMargin: 146
 
     signal contextMenuItemTriggered(string action)
     signal panelClosed()
-    signal toastActionTriggered(string actionId)
-    signal toastDismissed()
 
     function showContextMenu(items, position) {
         contextMenuItems = items
@@ -41,21 +35,6 @@ Item {
     function showPanel() {
         panelRequested = true
         popupPanel.open()
-    }
-
-    function showToast(message, type, title, actionText, actionId) {
-        toastMessage = message || ""
-        toastType = type || "info"
-        toastTitle = title || ""
-        toastActionText = actionText || ""
-        toastActionId = actionId || ""
-        toastRequested = true
-        toast.visible = true
-        toast.state = ""
-    }
-
-    function dismissToast() {
-        toast.dismiss()
     }
 
     ContextMenu {
@@ -88,35 +67,41 @@ Item {
         }
     }
 
-    Item {
-        id: toastLayer
+    Rectangle {
+        id: toast
 
-        anchors.right: parent.right
+        visible: root.toastVisible && root.toastMessage.length > 0
+
+        anchors.horizontalCenter: parent.horizontalCenter
         anchors.bottom: parent.bottom
+        anchors.bottomMargin: root.toastBottomMargin
 
-        anchors.rightMargin: Metrics.space4
-        anchors.bottomMargin: Metrics.space4
+        width: Math.min(
+                   root.toastMaxWidth,
+                   toastText.implicitWidth + Metrics.space10
+               )
+        height: toastText.implicitHeight + Metrics.space7
 
-        width: toast.width
-        height: toast.height
+        color: Theme.bgElevated
+        radius: Metrics.radiusToast
+        border.width: 1
+        border.color: Theme.borderDefault
 
-        Toast {
-            id: toast
+        z: 50
 
-            message: root.toastMessage
-            title: root.toastTitle
-            type: root.toastType
-            actionText: root.toastActionText
-            actionId: root.toastActionId
+        Text {
+            id: toastText
 
-            onActionTriggered: function(actionId) {
-                root.toastActionTriggered(actionId)
-            }
+            anchors.centerIn: parent
+            width: parent.width - Metrics.space9
 
-            onDismissed: {
-                root.toastRequested = false
-                root.toastDismissed()
-            }
+            text: root.toastMessage
+            wrapMode: Text.WordWrap
+
+            color: Theme.fgPrimary
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontBody
+            horizontalAlignment: Text.AlignHCenter
         }
     }
 }

@@ -1228,26 +1228,16 @@ ApplicationWindow {
                 })
             }
         }
-        Rectangle {
-            visible: root.toast.length > 0
-            anchors.horizontalCenter: parent.horizontalCenter
-            anchors.bottom: player.top
-            anchors.bottomMargin: 18
-            width: Math.min(root.viewW - 70, toastText.implicitWidth + 40)
-            height: toastText.implicitHeight + 28
-            color: "#292929"
-            radius: 12
+        OverlayHost {
+            id: overlayHost
+
+            anchors.fill: parent
             z: 50
-            Text {
-                id: toastText
-                anchors.centerIn: parent
-                width: parent.width - 36
-                text: root.toast
-                wrapMode: Text.WordWrap
-                color: "white"
-                font.pixelSize: 13
-                horizontalAlignment: Text.AlignHCenter
-            }
+
+            toastMessage: root.toast
+            toastVisible: root.toast.length > 0
+            toastMaxWidth: root.viewW - 70
+            toastBottomMargin: 146
         }
         FileDialog {
             id: backupSave
@@ -1512,141 +1502,37 @@ ApplicationWindow {
                 }
             }
         }
-        Rectangle {
+        QueuePanel {
             id: queuePanel
+
             visible: root.queueOpen
+
             anchors.right: parent.right
             anchors.rightMargin: 8
             anchors.top: parent.top
             anchors.topMargin: 68
             anchors.bottom: player.top
             anchors.bottomMargin: 8
+
             width: Math.min(400, root.viewW * 0.32)
-            radius: 8
-            color: "#111111"
-            border.width: 1
-            border.color: "#262626"
-            property bool showRecent: false
-            readonly property int nextIndex: Math.max(0, (root.pb.index ?? -1) + 1)
-            readonly property var upcoming: (root.pb.queue || []).slice(nextIndex)
-            Shortcut {
-                sequence: "Escape"
-                enabled: root.queueOpen && !trackMenu.visible
-                onActivated: root.queueOpen = false
+
+            pb: root.pb
+            st: root.st
+            song: root.song
+
+            trackMenuVisible: trackMenu.visible
+
+            menuItemHandler: function(item, index) {
+                root.menuItem(item, index)
             }
-            ColumnLayout {
-                anchors.fill: parent
-                anchors.margins: 12
-                spacing: 16
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 12
-                    Repeater {
-                        model: ["Queue", "Recently played"]
-                        delegate: ActionButton {
-                            id: queueTab
-                            required property int index
-                            required property string modelData
-                            text: modelData
-                            selected: queuePanel.showRecent === (index === 1)
-                            font.bold: true
-                            padding: 4
-                            onClicked: queuePanel.showRecent = index === 1
-                            background: Item {
-                                Rectangle {
-                                    anchors.left: parent.left
-                                    anchors.right: parent.right
-                                    anchors.bottom: parent.bottom
-                                    height: 2
-                                    color: "#1ed760"
-                                    visible: queueTab.selected
-                                }
-                            }
-                        }
-                    }
-                    Item { Layout.fillWidth: true }
-                    ActionButton {
-                        text: "×"
-                        hint: "Close queue"
-                        font.pixelSize: 24
-                        implicitWidth: 30
-                        onClicked: root.queueOpen = false
-                    }
-                }
-                ListView {
-                    id: queueList
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    clip: true
-                    model: queuePanel.showRecent ? (root.st.recentlyPlayed || []) : queuePanel.upcoming
-                    onModelChanged: positionViewAtBeginning()
-                    header: Column {
-                        width: queueList.width
-                        spacing: 8
-                        Text {
-                            visible: !queuePanel.showRecent
-                            text: "Now playing"
-                            color: "#eeeeee"
-                            font.pixelSize: 15
-                            font.bold: true
-                            topPadding: 12
-                        }
-                        QueueTrack {
-                            visible: !queuePanel.showRecent && !!root.song.id
-                            width: parent.width
-                            entry: root.song
-                            current: true
-                            onActivated: backend.action(root.pb.playing ? "pause" : "resume")
-                            onMenuRequested: root.menuItem(root.song, root.pb.index)
-                        }
-                        Text {
-                            visible: !queuePanel.showRecent && !root.song.id
-                            text: "No song playing"
-                            color: "#aaaaaa"
-                            bottomPadding: 12
-                        }
-                        RowLayout {
-                            width: parent.width
-                            height: 56
-                            Text {
-                                Layout.fillWidth: true
-                                text: queuePanel.showRecent ? "Recently played" : "Next up"
-                                color: "#eeeeee"
-                                font.pixelSize: 15
-                                font.bold: true
-                            }
-                            ActionButton {
-                                visible: !queuePanel.showRecent && (root.pb.queue || []).length > 0
-                                text: "Clear"
-                                hint: "Clear queue"
-                                onClicked: backend.action("command", {"name": "clear"})
-                            }
-                        }
-                    }
-                    delegate: QueueTrack {
-                        required property var modelData
-                        required property int index
-                        width: queueList.width
-                        entry: modelData
-                        onActivated: {
-                            if (queuePanel.showRecent) root.playItems([modelData], 0);
-                            else backend.action("command", {
-                                "name": "seek", "index": queuePanel.nextIndex + index, "position": 0
-                            });
-                        }
-                        onMenuRequested: root.menuItem(modelData, queuePanel.showRecent ? -1 : queuePanel.nextIndex + index)
-                    }
-                    footer: Text {
-                        width: queueList.width
-                        visible: queueList.count === 0
-                        text: queuePanel.showRecent ? "No recently played songs" : "No more songs in the queue"
-                        color: "#888888"
-                        font.pixelSize: 13
-                        wrapMode: Text.WordWrap
-                        padding: 4
-                    }
-                    ScrollBar.vertical: ScrollBar {}
-                }
+
+            playItemsHandler: function(items, index) {
+                root.playItems(items, index)
+            }
+
+            onVisibleChanged: {
+                if (!visible)
+                    root.queueOpen = false
             }
         }
         Dialog {
