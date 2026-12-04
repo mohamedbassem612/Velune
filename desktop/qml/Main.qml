@@ -385,42 +385,16 @@ ApplicationWindow {
         }
         Component {
             id: explorePage
-            ColumnLayout {
-                spacing: 18
-                Text {
-                    text: "Explore"
-                    color: "white"
-                    font.pixelSize: 36
-                    font.weight: Font.Bold
-                    Layout.topMargin: 15
+
+            ExplorePage {
+                st: root.st
+
+                openItem: function(item) {
+                    root.openItem(item)
                 }
-                RowLayout {
-                    Text {
-                        text: "Discover something new"
-                        color: "#888888"
-                        Layout.fillWidth: true
-                    }
-                    ActionButton {
-                        text: "Refresh"
-                        onClicked: backend.action("explore")
-                    }
-                }
-                ListView {
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    clip: true
-                    model: root.st.results || []
-                    delegate: TrackRow {
-                        required property var modelData
-                        required property int index
-                        width: ListView.view.width
-                        entry: modelData
-                        number: index
-                        onActivated: root.openItem(modelData)
-                        onMenuRequested: root.menuItem(modelData)
-                    }
-                    ScrollBar.vertical: ScrollBar {
-                    }
+
+                menuItem: function(item) {
+                    root.menuItem(item)
                 }
             }
         }

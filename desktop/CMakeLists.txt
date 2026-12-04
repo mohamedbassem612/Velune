@@ -155,6 +155,7 @@ qt_add_qml_module(velune
         qml/pages/HomePage.qml
         qml/pages/SearchPage.qml
         qml/pages/LibraryBrowsePage.qml
+        qml/pages/ExplorePage.qml
         qml/theme/Theme.qml
         qml/theme/Metrics.qml
         qml/theme/Motion.qml
