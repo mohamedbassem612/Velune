@@ -49,7 +49,7 @@ ApplicationWindow {
     property var song: st.song || ({})
     property string page: "Home"
     property string section: "songs"
-    property bool libraryOverview: true
+    property bool libraryOverview: false
     property string scope: "all"
     property var artistItem: ({})
     property bool grid: (st.preferences || {}).view === "grid"
@@ -111,7 +111,7 @@ ApplicationWindow {
     }
     function navigate(name) {
         page = name;
-        if (name === "Library") libraryOverview = true;
+        if (name === "Library") libraryOverview = false;
         if (name === "Explore")
             backend.action("explore");
         if (name === "Available devices")
@@ -337,13 +337,10 @@ ApplicationWindow {
         LibraryShadePage {
             st: root.st
             sections: [
-                { "label": "Songs", "value": "songs" },
+                { "label": "Playlists", "value": "playlists" },
                 { "label": "Albums", "value": "albums" },
                 { "label": "Artists", "value": "artists" },
-                { "label": "Playlists", "value": "playlists" },
-                { "label": "History", "value": "history" },
-                { "label": "Top", "value": "top" },
-                { "label": "Cached", "value": "cached" }
+                { "label": "History", "value": "history" }
             ]
             filters: [
                 { "label": "All", "value": "all" },
@@ -352,6 +349,7 @@ ApplicationWindow {
                 { "label": "Fully offline", "value": "fullOffline" }
             ]
             sortOptions: [
+                { "label": "Recently played", "value": "recents" },
                 { "label": "Recently added", "value": "added" },
                 { "label": "Title", "value": "name" },
                 { "label": "Artist", "value": "artist" },
@@ -379,7 +377,15 @@ ApplicationWindow {
                 root.libraryFilter()
             }
             sortChanged: function(sort) { backend.action("library", { "sort": sort }) }
+            searchChanged: function(text) { backend.action("libraryQuery", { "query": text }) }
             viewChanged: function(view) { root.grid = (view === "grid") }
+            createAction: function() {
+                root.selectedItem = {}
+                playlistTitle.text = ""
+                playlistEditor.open()
+            }
+            importAction: function() { importDialog.open() }
+            refreshAction: function() { backend.action("refresh") }
         }
     }
 

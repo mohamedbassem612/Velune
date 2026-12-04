@@ -63,6 +63,8 @@ qt_add_executable(velune
     src/DesktopController.cpp
     src/DesktopUpdater.cpp
     src/DesktopUpdater.h
+    src/LibrarySort.cpp
+    src/LibrarySort.h
 )
 
 target_link_libraries(velune PRIVATE

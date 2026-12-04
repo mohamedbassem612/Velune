@@ -11,13 +11,12 @@ Item {
     property var sections: []
     property var filters: []
     property var sortOptions: []
-
     property string selectedSection: "playlists"
     property string selectedScope: "all"
-    property string selectedSort: "recent"
+    property string selectedSort: "recents"
     property string selectedView: "grid"
     property string searchText: ""
-
+    property var searchChanged: function(text) {}
     property var libraryFilter: function(section, scope) {}
     property var openItem: function(item) {}
     property var playItems: function(items, index) {}
@@ -25,6 +24,9 @@ Item {
     property var navigate: function(name) {}
     property var sortChanged: function(sort) {}
     property var viewChanged: function(view) {}
+    property var createAction: function() {}
+    property var importAction: function() {}
+    property var refreshAction: function() {}
 
     property color primaryText: Theme.fgPrimary
     property color secondaryText: Theme.fgSecondary
@@ -42,9 +44,10 @@ Item {
     }
 
     function itemSubtitle(item) {
-        return field(item, "subtitle",
-                     field(item, "artist",
-                           field(item, "creator", "")))
+        const count = Number(field(item, "songCount", 0))
+        if (count > 0)
+            return count + (count === 1 ? " song" : " songs")
+        return field(item, "artist", field(item, "subtitle", field(item, "creator", "")))
     }
 
     function itemArtwork(item) {
@@ -53,33 +56,23 @@ Item {
 
     function visibleItems() {
         const result = []
-        const query = searchText.trim().toLowerCase()
-
         for (let i = 0; i < items.length; ++i) {
             const item = items[i]
             if (!item)
                 continue
-
-            if (query.length > 0) {
-                const title = itemTitle(item).toString().toLowerCase()
-                const subtitle = itemSubtitle(item).toString().toLowerCase()
-                if (!title.includes(query) && !subtitle.includes(query))
-                    continue
-            }
-
             result.push({
                 "data": item,
                 "sourceIndex": i
             })
         }
-
         return result
     }
 
-    function applyFilter(section, scope) {
+    function applySection(section) {
+        if (section === selectedSection)
+            return
         selectedSection = section
-        selectedScope = scope
-        libraryFilter(section, scope)
+        libraryFilter(section, selectedScope)
     }
 
     function selectSort(sort) {
@@ -92,104 +85,169 @@ Item {
         viewChanged(view)
     }
 
+    Component.onCompleted: {
+        let known = false
+        for (let i = 0; i < sections.length; ++i) {
+            if (root.field(sections[i], "value", "") === root.selectedSection)
+                known = true
+        }
+        if (!known && sections.length > 0) {
+            root.selectedSection = root.field(sections[0], "value", "playlists")
+            root.libraryFilter(root.selectedSection, root.selectedScope)
+        }
+    }
+
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: 24
-        spacing: 20
+        anchors.leftMargin: 32
+        anchors.rightMargin: 32
+        anchors.topMargin: 28
+        anchors.bottomMargin: 16
+        spacing: 0
 
         RowLayout {
             Layout.fillWidth: true
             spacing: 12
 
-            ActionButton {
-                text: "Back"
-                onClicked: root.navigate("LibraryOverview")
-            }
-
             Text {
                 Layout.fillWidth: true
-                text: "Library"
+                text: "Your Library"
                 color: root.primaryText
-                font.pixelSize: 28
+                font.pixelSize: 38
                 font.weight: Font.Bold
+                elide: Text.ElideRight
             }
 
             ActionButton {
-                text: "Grid"
-                selected: root.selectedView === "grid"
-                onClicked: root.selectView("grid")
+                text: "Import"
+                onClicked: root.importAction()
             }
 
             ActionButton {
-                text: "List"
-                selected: root.selectedView === "list"
-                onClicked: root.selectView("list")
+                text: "+ New playlist"
+                primary: true
+                onClicked: root.createAction()
             }
         }
 
+        Item { Layout.preferredHeight: 18 }
+
         RowLayout {
             Layout.fillWidth: true
-            spacing: 8
+            spacing: 26
 
             Repeater {
                 model: root.sections
 
-                delegate: ActionButton {
+                delegate: Item {
                     required property var modelData
-                    text: root.field(modelData, "title",
-                                     root.field(modelData, "label", ""))
-                    selected: root.selectedSection ===
-                              root.field(modelData, "value", "")
-                    visible: text.length > 0
 
-                    onClicked: {
-                        const id = root.field(modelData, "value", "")
-                        root.applyFilter(id, root.selectedScope)
+                    implicitWidth: tabLabel.implicitWidth
+                    implicitHeight: 34
+
+                    property bool active: root.selectedSection ===
+                                          root.field(modelData, "value", "")
+
+                    Text {
+                        id: tabLabel
+                        anchors.left: parent.left
+                        anchors.bottom: parent.bottom
+                        anchors.bottomMargin: 9
+                        text: root.field(modelData, "title",
+                                         root.field(modelData, "label", ""))
+                        color: parent.active ? root.primaryText : root.secondaryText
+                        font.pixelSize: 15
+                        font.weight: parent.active ? Font.DemiBold : Font.Normal
+                    }
+
+                    Rectangle {
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.bottom: parent.bottom
+                        height: 2
+                        radius: 1
+                        color: root.primaryText
+                        visible: parent.active
+                    }
+
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: root.applySection(
+                            root.field(modelData, "value", ""))
                     }
                 }
             }
+
+            Item { Layout.fillWidth: true }
         }
+
+        Rectangle {
+            Layout.fillWidth: true
+            height: 1
+            color: root.borderColor
+        }
+
+        Item { Layout.preferredHeight: 16 }
 
         RowLayout {
             Layout.fillWidth: true
-            spacing: 8
-
-            Repeater {
-                model: root.filters
-
-                delegate: ActionButton {
-                    required property var modelData
-                    text: root.field(modelData, "title",
-                                     root.field(modelData, "label", ""))
-                    selected: root.selectedScope ===
-                              root.field(modelData, "value", "")
-                    visible: text.length > 0
-
-                    onClicked: {
-                        const id = root.field(modelData, "value", "")
-                        root.applyFilter(root.selectedSection, id)
-                    }
-                }
-            }
-        }
-
-        RowLayout {
-            Layout.fillWidth: true
-            spacing: 12
+            spacing: 16
 
             TextField {
                 id: searchField
-                Layout.fillWidth: true
-                placeholderText: "Search your library"
+
+                Layout.preferredWidth: 320
+                Layout.preferredHeight: 38
+                placeholderText: "Search in Your Library"
+                color: root.primaryText
                 text: root.searchText
-                onTextChanged: root.searchText = text
+                leftPadding: 16
+                rightPadding: 16
+                verticalAlignment: TextInput.AlignVCenter
+                selectByMouse: true
+                font.pixelSize: 13
+
+                background: Rectangle {
+                    radius: height / 2
+                    color: "transparent"
+                    border.color: root.borderColor
+                    border.width: 1
+                }
+
+                onTextChanged: {
+                    root.searchText = text
+                    root.searchChanged(text)
+                }
+            }
+
+            Text {
+                text: {
+                    const count = root.visibleItems().length
+                    return count + " " + (count === 1 ? "ITEM" : "ITEMS")
+                }
+                color: root.secondaryText
+                font.pixelSize: 11
+                font.letterSpacing: 1
+            }
+
+            Item { Layout.fillWidth: true }
+
+            Text {
+                text: "SORT"
+                color: root.secondaryText
+                font.pixelSize: 11
+                font.letterSpacing: 1
             }
 
             ComboBox {
                 id: sortBox
-                Layout.preferredWidth: 180
+
+                Layout.preferredWidth: 176
+                Layout.preferredHeight: 34
                 model: root.sortOptions
                 textRole: "title"
+                font.pixelSize: 13
 
                 delegate: ItemDelegate {
                     required property var modelData
@@ -202,8 +260,7 @@ Item {
                     if (index < 0 || index >= root.sortOptions.length)
                         return
                     root.selectSort(
-                        root.field(root.sortOptions[index], "value", "")
-                    )
+                        root.field(root.sortOptions[index], "value", ""))
                 }
 
                 Component.onCompleted: {
@@ -217,12 +274,67 @@ Item {
                 }
             }
 
-            Text {
-                text: root.visibleItems().length + " items"
-                color: root.secondaryText
-                font.pixelSize: 12
+            Rectangle {
+                Layout.preferredWidth: 74
+                Layout.preferredHeight: 34
+                radius: height / 2
+                color: "transparent"
+                border.color: root.borderColor
+                border.width: 1
+
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.margins: 3
+                    spacing: 2
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        radius: height / 2
+                        color: root.selectedView === "grid"
+                               ? root.primaryText : "transparent"
+
+                        Text {
+                            anchors.centerIn: parent
+                            text: "▦"
+                            font.pixelSize: 14
+                            color: root.selectedView === "grid"
+                                   ? Theme.fgInverse : root.secondaryText
+                        }
+
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: root.selectView("grid")
+                        }
+                    }
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        radius: height / 2
+                        color: root.selectedView === "list"
+                               ? root.primaryText : "transparent"
+
+                        Text {
+                            anchors.centerIn: parent
+                            text: "≡"
+                            font.pixelSize: 14
+                            color: root.selectedView === "list"
+                                   ? Theme.fgInverse : root.secondaryText
+                        }
+
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: root.selectView("list")
+                        }
+                    }
+                }
             }
         }
+
+        Item { Layout.preferredHeight: 18 }
 
         Item {
             Layout.fillWidth: true
@@ -230,12 +342,12 @@ Item {
 
             GridView {
                 id: gridView
+
                 anchors.fill: parent
                 visible: root.selectedView === "grid"
                 clip: true
-
-                cellWidth: Math.max(160, Math.floor(width / 5))
-                cellHeight: 230
+                cellWidth: Math.max(150, Math.floor(width / Math.max(2, Math.floor(width / 190))))
+                cellHeight: cellWidth + 52
                 model: root.visibleItems()
 
                 delegate: Item {
@@ -250,56 +362,27 @@ Item {
 
                     ColumnLayout {
                         anchors.fill: parent
-                        anchors.margins: 8
-                        spacing: 7
+                        anchors.margins: 7
+                        spacing: 8
 
-                        Item {
+                        Rectangle {
                             Layout.fillWidth: true
-                            Layout.preferredHeight: 155
+                            Layout.preferredHeight: width
+                            radius: 7
+                            color: root.surfaceColor
+                            clip: true
+
+                            Artwork {
+                                anchors.fill: parent
+                                source: root.itemArtwork(entry)
+                                symbol: "♫"
+                            }
 
                             Rectangle {
                                 anchors.fill: parent
-                                radius: 9
-                                color: root.surfaceColor
-                                border.color: root.borderColor
-                                clip: true
-
-                                Artwork {
-                                    anchors.fill: parent
-                                    source: root.itemArtwork(entry)
-                                    symbol: "♫"
-                                }
-
-                                MouseArea {
-                                    anchors.fill: parent
-                                    acceptedButtons: Qt.LeftButton | Qt.RightButton
-                                    onClicked: function(mouse) {
-                                        if (mouse.button === Qt.RightButton)
-                                            root.menuItem(entry)
-                                        else
-                                            root.openItem(entry)
-                                    }
-                                }
-                            }
-
-                            ActionButton {
-                                anchors.right: parent.right
-                                anchors.bottom: parent.bottom
-                                anchors.margins: 6
-                                text: "Play"
-                                primary: true
-                                visible: root.field(entry, "playable", true)
-                                onClicked: root.playItems(
-                                    root.items, sourceIndex
-                                )
-                            }
-
-                            ActionButton {
-                                anchors.left: parent.left
-                                anchors.bottom: parent.bottom
-                                anchors.margins: 6
-                                text: "More"
-                                onClicked: root.menuItem(entry)
+                                radius: 7
+                                color: rowMouse.containsMouse
+                                       ? Theme.hoverOverlay : "transparent"
                             }
                         }
 
@@ -307,7 +390,7 @@ Item {
                             Layout.fillWidth: true
                             text: root.itemTitle(entry)
                             color: root.primaryText
-                            font.pixelSize: 14
+                            font.pixelSize: 13
                             font.weight: Font.DemiBold
                             elide: Text.ElideRight
                         }
@@ -321,11 +404,26 @@ Item {
                             elide: Text.ElideRight
                         }
                     }
+
+                    MouseArea {
+                        id: rowMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        acceptedButtons: Qt.LeftButton | Qt.RightButton
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: function(mouse) {
+                            if (mouse.button === Qt.RightButton)
+                                root.menuItem(entry)
+                            else
+                                root.openItem(entry)
+                        }
+                    }
                 }
             }
 
             ListView {
                 id: listView
+
                 anchors.fill: parent
                 visible: root.selectedView === "list"
                 clip: true
@@ -337,45 +435,43 @@ Item {
                     required property int index
 
                     width: listView.width
-                    height: 68
+                    height: 60
                     radius: 6
-                    color: "transparent"
+                    color: listMouse.containsMouse ? root.surfaceColor : "transparent"
 
                     property var entry: modelData.data
                     property int sourceIndex: modelData.sourceIndex
 
-                    MouseArea {
-                        anchors.fill: parent
-                        acceptedButtons: Qt.LeftButton | Qt.RightButton
-                        onClicked: function(mouse) {
-                            if (mouse.button === Qt.RightButton)
-                                root.menuItem(entry)
-                            else
-                                root.openItem(entry)
-                        }
-                    }
-
                     RowLayout {
                         anchors.fill: parent
-                        anchors.margins: 8
+                        anchors.leftMargin: 6
+                        anchors.rightMargin: 6
                         spacing: 12
 
-                        Artwork {
-                            Layout.preferredWidth: 48
-                            Layout.preferredHeight: 48
-                            source: root.itemArtwork(entry)
-                            symbol: "♫"
+                        Rectangle {
+                            Layout.preferredWidth: 44
+                            Layout.preferredHeight: 44
+                            radius: 5
+                            color: root.surfaceColor
+                            clip: true
+
+                            Artwork {
+                                anchors.fill: parent
+                                source: root.itemArtwork(entry)
+                                symbol: "♫"
+                            }
                         }
 
                         ColumnLayout {
                             Layout.fillWidth: true
-                            spacing: 3
+                            spacing: 2
 
                             Text {
                                 Layout.fillWidth: true
                                 text: root.itemTitle(entry)
                                 color: root.primaryText
-                                font.pixelSize: 14
+                                font.pixelSize: 13
+                                font.weight: Font.DemiBold
                                 elide: Text.ElideRight
                             }
 
@@ -388,19 +484,19 @@ Item {
                                 elide: Text.ElideRight
                             }
                         }
+                    }
 
-                        ActionButton {
-                            text: "Play"
-                            primary: true
-                            visible: root.field(entry, "playable", true)
-                            onClicked: root.playItems(
-                                root.items, sourceIndex
-                            )
-                        }
-
-                        ActionButton {
-                            text: "More"
-                            onClicked: root.menuItem(entry)
+                    MouseArea {
+                        id: listMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        acceptedButtons: Qt.LeftButton | Qt.RightButton
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: function(mouse) {
+                            if (mouse.button === Qt.RightButton)
+                                root.menuItem(entry)
+                            else
+                                root.openItem(entry)
                         }
                     }
                 }
@@ -413,7 +509,9 @@ Item {
 
                 Text {
                     Layout.alignment: Qt.AlignHCenter
-                    text: "No matching items"
+                    text: root.searchText.length > 0
+                          ? "No matches in your library"
+                          : "Nothing here yet"
                     color: root.primaryText
                     font.pixelSize: 18
                     font.weight: Font.DemiBold
@@ -422,17 +520,10 @@ Item {
                 Text {
                     Layout.alignment: Qt.AlignHCenter
                     text: root.searchText.length > 0
-                          ? "Try another search"
-                          : "Items in this section will appear here"
+                          ? "Try a different search"
+                          : "Playlists, albums and artists you save will show up here"
                     color: root.secondaryText
                     font.pixelSize: 13
-                }
-
-                ActionButton {
-                    Layout.alignment: Qt.AlignHCenter
-                    text: "Clear search"
-                    visible: root.searchText.length > 0
-                    onClicked: root.searchText = ""
                 }
             }
         }

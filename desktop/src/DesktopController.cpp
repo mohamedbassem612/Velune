@@ -1,4 +1,5 @@
 #include "DesktopController.h"
+#include "LibrarySort.h"
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QFileInfo>
@@ -334,10 +335,19 @@ void DesktopController::refreshAccount() {
     view["loggedIn"] = music->loggedIn();
     view["loginPending"] = music->loginPending();
 }
+void DesktopController::refreshLibrary() {
+    auto catalog = music->libraryCatalog();
+    const auto settings = music->searchSystem()->settings();
+    const QString catalogSort = sort == "recents" ? "added" : sort;
+    const auto entries = catalog->entries(section, scope, catalogSort, descending, settings);
+    QJsonArray history;
+    if (sort == "recents")
+        history = catalog->entries("history", "all", "added", true, settings);
+    view["library"] = LibrarySort::apply(decorate(entries), history, libraryQuery, sort == "recents", descending);
+}
 void DesktopController::refreshCatalog() {
     auto catalog = music->libraryCatalog();
-    view["library"] =
-        decorate(catalog->entries(section, scope, sort, descending, music->searchSystem()->settings()));
+    refreshLibrary();
     auto home = catalog->entries("songs", "all", "added", true);
     while (home.size() > 9)
         home.removeLast();
@@ -551,8 +561,11 @@ void DesktopController::action(QString name, QVariantMap args) {
         scope = a["scope"].toString(scope);
         sort = a["sort"].toString(sort);
         descending = a["descending"].toBool(descending);
-        view["library"] = decorate(music->libraryCatalog()->entries(
-            section, scope, sort, descending, music->searchSystem()->settings()));
+        refreshLibrary();
+        emit changed();
+    } else if (name == "libraryQuery") {
+        libraryQuery = a["query"].toString();
+        refreshLibrary();
         emit changed();
     } else if (name == "search") {
         query = a["query"].toString(query);
