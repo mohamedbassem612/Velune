@@ -521,11 +521,39 @@ qreal DesktopController::playbackPosition() const {
 }
 void DesktopController::updateGroupedSearchView(const QJsonObject &state)
 {
+    // Local side of the hybrid search: same query as the online grouped search.
+    const auto localPage = SearchEngine::localPage(query, "all", music->localSearchItems());
+    QHash<QString, QJsonArray> localByKind;
+    for (const auto &value : localPage["groups"].toArray()) {
+        const auto group = value.toObject();
+        const auto title = group["title"].toString();
+        const auto items = group["items"].toArray();
+        if (title == "Songs") localByKind.insert("songs", items);
+        else if (title == "Artists") localByKind.insert("artists", items);
+        else if (title == "Albums") localByKind.insert("albums", items);
+        else if (title == "Playlists") localByKind.insert("playlists", items);
+    }
+    const auto mergeItems = [](const QJsonArray &online, const QJsonArray &local) {
+        QJsonArray merged;
+        QSet<QString> seen;
+        const auto appendUnique = [&merged, &seen](const QJsonArray &items) {
+            for (const auto &value : items) {
+                const auto item = value.toObject();
+                const auto id = item["id"].toString();
+                if (!id.isEmpty() && seen.contains(id)) continue;
+                if (!id.isEmpty()) seen.insert(id);
+                merged.append(item);
+            }
+        };
+        appendUnique(online);
+        appendUnique(local);
+        return merged;
+    };
     groupedTopResult = state["top"].toObject();
-    groupedDisplaySongs = decorate(state["songs"].toArray());
-    groupedDisplayArtists = decorate(state["artists"].toArray());
-    groupedDisplayAlbums = decorate(state["albums"].toArray());
-    groupedDisplayPlaylists = decorate(state["playlists"].toArray());
+    groupedDisplaySongs = decorate(mergeItems(state["songs"].toArray(), localByKind.value("songs")));
+    groupedDisplayArtists = decorate(mergeItems(state["artists"].toArray(), localByKind.value("artists")));
+    groupedDisplayAlbums = decorate(mergeItems(state["albums"].toArray(), localByKind.value("albums")));
+    groupedDisplayPlaylists = decorate(mergeItems(state["playlists"].toArray(), localByKind.value("playlists")));
     view["groupedTop"] = groupedTopResult;
     view["groupedSongs"] = groupedDisplaySongs;
     view["groupedArtists"] = groupedDisplayArtists;
@@ -544,28 +572,9 @@ void DesktopController::updateGroupedSearchView(const QJsonObject &state)
 }
 void DesktopController::runGroupedSearch()
 {
-    if (source != "online") {
-        music->cancelGroupedSearch();
-        search();
-        return;
-    }
+    music->cancelGroupedSearch();
     music->cancelSearch();
     music->searchGrouped(query);
-}
-void DesktopController::search() {
-    if (source == "online")
-        music->searchSystem()->search(query, filter);
-    else {
-        music->cancelSearch();
-        auto page = SearchEngine::localPage(query, filter, music->localSearchItems(source == "offline"));
-        display = page["items"].toArray();
-        if (display.isEmpty())
-            for (auto group : page["groups"].toArray())
-                for (auto item : group.toObject()["items"].toArray())
-                    display.append(item);
-        view["results"] = decorate(display);
-        emit changed();
-    }
 }
 void DesktopController::open(QJsonObject item) {
     auto kind = item["kind"].toString("song");
@@ -666,8 +675,6 @@ void DesktopController::action(QString name, QVariantMap args) {
         emit changed();
     } else if (name == "search") {
         query = a["query"].toString(query);
-        filter = a["filter"].toString(filter);
-        source = a["source"].toString(source);
         if (a["submit"].toBool()) {
             // A pasted YouTube / YouTube Music link opens instead of being searched for.
             if (openLink(query))
@@ -679,12 +686,7 @@ void DesktopController::action(QString name, QVariantMap args) {
         groupedVisibleKind.clear();
         view["groupedFilter"] = groupedFilter;
         view["groupedVisibleKind"] = QString{};
-        if (source == "online")
-            runGroupedSearch();
-        else {
-            music->cancelGroupedSearch();
-            search();
-        }
+        runGroupedSearch();
     } else if (name == "suggest")
         music->suggest(a["query"].toString());
     else if (name == "moodCategory") {
@@ -728,10 +730,7 @@ void DesktopController::action(QString name, QVariantMap args) {
     }
     else if (name == "groupedMore") {
         const auto kind = a["kind"].toString();
-        if (source == "online")
-            music->searchGroupedMore(kind);
-        else
-            music->searchSystem()->loadMore();
+        music->searchGroupedMore(kind);
     }
     else if (name == "more")
         music->searchSystem()->loadMore();

@@ -49,7 +49,7 @@ ColumnLayout {
         }
         return "#292929"
     }
-    readonly property bool grouped: searchSource.currentValue === "online"
+    readonly property bool grouped: true
     component GroupSection: ColumnLayout {
         id: sec
         property string heading: ""
@@ -321,8 +321,6 @@ ColumnLayout {
                 return
             backend.action("search", {
                 "query": text,
-                "filter": searchFilter.currentValue,
-                "source": searchSource.currentValue,
                 "submit": true
             })
         }
@@ -340,48 +338,6 @@ ColumnLayout {
     }
     RowLayout {
         Layout.fillWidth: true
-        ComboBox {
-            id: searchFilter
-            visible: !page.grouped
-            popup.scale: page.uiScale
-            popup.transformOrigin: Popup.TopLeft
-            textRole: "label"
-            valueRole: "value"
-            model: [
-                { "label": "Songs", "value": "songs" },
-                { "label": "All", "value": "all" },
-                { "label": "Albums", "value": "albums" },
-                { "label": "Artists", "value": "artists" },
-                { "label": "Playlists", "value": "playlists" },
-                { "label": "Videos", "value": "videos" }
-            ]
-            onActivated: {
-                if (searchField.text.trim().length > 0)
-                    backend.action("search", {
-                        "query": searchField.text,
-                        "filter": currentValue
-                    })
-            }
-        }
-        ComboBox {
-            id: searchSource
-            popup.scale: page.uiScale
-            popup.transformOrigin: Popup.TopLeft
-            textRole: "label"
-            valueRole: "value"
-            model: [
-                { "label": "Online", "value": "online" },
-                { "label": "My library", "value": "library" },
-                { "label": "Offline", "value": "offline" }
-            ]
-            onActivated: {
-                if (searchField.text.trim().length > 0)
-                    backend.action("search", {
-                        "query": searchField.text,
-                        "source": currentValue
-                    })
-            }
-        }
         ActionButton {
             text: page.st.searchBusy ? "Searching…" : "Search"
             primary: true
@@ -389,9 +345,7 @@ ColumnLayout {
                 if (searchField.text.trim().length === 0)
                     return
                 backend.action("search", {
-                    "query": searchField.text,
-                    "filter": searchFilter.currentValue,
-                    "source": searchSource.currentValue
+                    "query": searchField.text
                 })
             }
         }
@@ -419,8 +373,6 @@ ColumnLayout {
                     searchField.text = modelData
                     backend.action("search", {
                         "query": modelData,
-                        "filter": searchFilter.currentValue,
-                        "source": searchSource.currentValue,
                         "submit": true
                     })
                 }
@@ -465,8 +417,6 @@ ColumnLayout {
                                     searchField.text = modelData.title
                                     backend.action("search", {
                                         "query": modelData.title,
-                                        "filter": searchFilter.currentValue,
-                                        "source": searchSource.currentValue,
                                         "submit": true
                                     })
                                 } else {

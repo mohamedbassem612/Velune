@@ -51,7 +51,7 @@ class DesktopController : public QObject {
     qreal playbackBasePosition = 0;
     QElapsedTimer remotePosition;
     QTimer progressTimer, catalogRefreshTimer;
-    QString section = "songs", scope = "all", sort = "added", query, filter = "songs", source = "online";
+    QString section = "songs", scope = "all", sort = "added", query;
     bool descending = true;
     QJsonArray display;
     QString libraryQuery;
@@ -73,7 +73,6 @@ class DesktopController : public QObject {
     QNetworkAccessManager lyricsNetwork;
     QNetworkReply *lyricsReply = nullptr;
     void loadLyrics();
-    void search();
     void updateGroupedSearchView(const QJsonObject &state);
     void runGroupedSearch();
     QJsonObject groupedTopResult;
