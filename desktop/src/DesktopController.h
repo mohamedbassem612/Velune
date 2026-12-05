@@ -1,4 +1,6 @@
 #pragma once
+#include "shade/ShadeLibrary.h"
+#include "shade/ShadeSearch.h"
 #include "DesktopUpdater.h"
 #include "services/BackupService.h"
 #include "services/Discovery.h"
@@ -42,6 +44,7 @@ class DesktopController : public QObject {
     MusicService *music;
     ConnectClient *connectClient;
     Discovery *discovery;
+    shade::RecentSearches recentSearches;
     BackupService *backup;
     DesktopUpdater updater;
     QJsonObject view;
@@ -52,7 +55,15 @@ class DesktopController : public QObject {
     bool descending = true;
     QJsonArray display;
     QString libraryQuery;
+    shade::libview::Recents libraryRecents;
+    QString libraryRecentsFile;
+    QString openedContext; // player context of the collection page being shown ("playlist:<id>", "album:<id>", ...)
     void refreshLibrary();
+    void refreshRecentSearches();
+    void recordRecentSearchItem(const QJsonObject &item);
+    void recordPlayContext(const QString &context);
+    QString playContext(const QJsonObject &item, const QJsonArray &items) const;
+    bool openLink(const QString &text);
     QJsonArray decorate(QJsonArray) const;
     QJsonObject downloadsView() const;
     void refreshAccount();

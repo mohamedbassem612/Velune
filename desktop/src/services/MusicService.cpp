@@ -1,4 +1,5 @@
 #include "MusicService.h"
+#include "shade/ShadeSearch.h"
 #include "playback/PlaybackEngineFactory.h"
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -949,17 +950,34 @@ QJsonObject MusicService::groupedSearchState() const
     const auto artists = groupedSearchKinds.value("artists");
     const auto albums = groupedSearchKinds.value("albums");
     const auto playlists = groupedSearchKinds.value("playlists");
+    // ShadeTube's top result (shade::pickTopResult): the best name match among the artists, songs and albums (up to 8
+    // each, in that priority) and then the other kinds (up to 4), an artist that sings one of the first three songs
+    // getting a bonus; nothing matching -> the first candidate.
     QJsonObject topPick;
     {
-        const auto needle = groupedSearchQuery.toCaseFolded();
-        for (const auto &v : artists.items)
-            if (v.toObject()["title"].toString().toCaseFolded().startsWith(needle)) { topPick = v.toObject(); break; }
-        if (topPick.isEmpty() && !songs.items.isEmpty())
-            topPick = songs.items.first().toObject();
-        if (topPick.isEmpty() && !artists.items.isEmpty())
-            topPick = artists.items.first().toObject();
-        if (topPick.isEmpty() && !albums.items.isEmpty())
-            topPick = albums.items.first().toObject();
+        QList<shade::TopCandidate> candidates;
+        QList<QJsonObject> objects;
+        const auto add = [&](const QJsonArray &items, const QString &kind, int limit) {
+            for (int i = 0; i < qMin<int>(items.size(), limit); ++i) {
+                const auto item = items[i].toObject();
+                candidates.append({kind, i, item["title"].toString(), item["id"].toString()});
+                objects.append(item);
+            }
+        };
+        add(artists.items, "artist", 8);
+        add(songs.items, "song", 8);
+        add(albums.items, "album", 8);
+        add(playlists.items, "playlist", 4);
+        QStringList songArtistIds;
+        for (int i = 0; i < qMin<int>(songs.items.size(), 3); ++i)
+            for (const auto &artist : songs.items[i].toObject()["artists"].toArray()) {
+                const auto id = artist.toObject()["id"].toString();
+                if (!id.isEmpty())
+                    songArtistIds.append(id);
+            }
+        const int top = shade::pickTopResult(groupedSearchQuery, candidates, songArtistIds);
+        if (top >= 0)
+            topPick = objects[top];
     }
     return {
         {"query", groupedSearchQuery},

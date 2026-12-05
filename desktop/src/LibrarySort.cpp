@@ -1,182 +1,131 @@
 #include "LibrarySort.h"
 
-#include <QDateTime>
-#include <QHash>
 #include <QJsonObject>
 #include <QJsonValue>
-#include <QRegularExpression>
-#include <QStringList>
-#include <QVector>
 
 #include <algorithm>
+#include <optional>
 
 namespace velune {
 namespace {
 
-QString normalize(QString text) {
-    text = text.normalized(QString::NormalizationForm_D);
-    QString result;
-    result.reserve(text.size());
-    for (const QChar ch : text) {
-        const auto category = ch.category();
-        if (category == QChar::Mark_NonSpacing || category == QChar::Mark_SpacingCombining ||
-            category == QChar::Mark_Enclosing)
-            continue;
-        result.append(ch.toCaseFolded());
-    }
-    return result.simplified();
-}
+namespace lv = shade::libview;
 
-QStringList words(const QString &text) {
-    static const QRegularExpression separator(QStringLiteral("[\\s\\p{P}\\p{S}]+"));
-    return normalize(text).split(separator, Qt::SkipEmptyParts);
-}
-
-int editDistance(const QString &a, const QString &b) {
-    if (a == b)
-        return 0;
-    if (a.isEmpty())
-        return b.size();
-    if (b.isEmpty())
-        return a.size();
-    QVector<int> previous(b.size() + 1);
-    QVector<int> current(b.size() + 1);
-    for (int j = 0; j <= b.size(); ++j)
-        previous[j] = j;
-    for (int i = 1; i <= a.size(); ++i) {
-        current[0] = i;
-        for (int j = 1; j <= b.size(); ++j) {
-            const int cost = a[i - 1] == b[j - 1] ? 0 : 1;
-            current[j] = std::min({previous[j] + 1, current[j - 1] + 1, previous[j - 1] + cost});
+QString creatorOf(const QJsonObject &entry) {
+    const QString kind = entry.value("kind").toString();
+    if (kind == QLatin1String("artist") || kind == QLatin1String("auto"))
+        return {}; // artists have no creator
+    QString artist = entry.value("artist").toString();
+    if (artist.isEmpty()) {
+        QStringList names;
+        for (const QJsonValue &value : entry.value("artists").toArray()) {
+            const QString name = value.isString() ? value.toString() : value.toObject().value("name").toString();
+            if (!name.isEmpty())
+                names << name;
         }
-        previous.swap(current);
+        artist = names.join(QStringLiteral(", "));
     }
-    return previous[b.size()];
+    return artist;
 }
 
-bool fuzzyWordMatch(const QString &query, const QString &candidate) {
-    if (query.isEmpty() || candidate.isEmpty())
-        return false;
-    if (candidate.contains(query))
-        return true;
-    int position = 0;
-    for (const QChar ch : candidate) {
-        if (position < query.size() && ch == query[position])
-            ++position;
-    }
-    if (position == query.size())
-        return true;
-    const int threshold = query.size() <= 4 ? 1 : query.size() / 3;
-    if (qAbs(query.size() - candidate.size()) > threshold)
-        return false;
-    return editDistance(query, candidate) <= threshold;
+lv::Item::Kind kindOf(const QString &kind) {
+    if (kind == QLatin1String("album"))
+        return lv::Item::Kind::Album;
+    if (kind == QLatin1String("artist"))
+        return lv::Item::Kind::Artist;
+    if (kind == QLatin1String("playlist") || kind == QLatin1String("auto"))
+        return lv::Item::Kind::Playlist;
+    return lv::Item::Kind::Song;
 }
 
-bool fuzzyMatch(const QJsonObject &entry, const QString &query) {
-    const QString normalizedQuery = normalize(query);
-    if (normalizedQuery.isEmpty())
-        return true;
-    const QStringList queryWords = words(normalizedQuery);
-    if (queryWords.isEmpty())
-        return true;
-    const QStringList candidates = words(entry.value("title").toString()) + words(entry.value("artist").toString());
-    if (candidates.isEmpty())
-        return false;
-    for (const QString &queryWord : queryWords) {
-        bool matched = false;
-        for (const QString &candidate : candidates) {
-            if (fuzzyWordMatch(queryWord, candidate)) {
-                matched = true;
-                break;
-            }
-        }
-        if (!matched)
-            return false;
-    }
-    return true;
-}
-
-QDateTime parseTimestamp(const QJsonValue &value) {
-    if (value.isDouble())
-        return QDateTime::fromMSecsSinceEpoch(static_cast<qint64>(value.toDouble()));
-    const QString text = value.toString();
-    QDateTime result = QDateTime::fromString(text, Qt::ISODateWithMs);
-    if (!result.isValid())
-        result = QDateTime::fromString(text, Qt::ISODate);
-    return result;
-}
-
-struct RecentValue {
-    QDateTime date;
-    QString fallback;
-    bool valid = false;
-};
-
-bool newer(const RecentValue &a, const RecentValue &b) {
-    if (a.valid && b.valid)
-        return a.date > b.date;
-    if (a.valid != b.valid)
-        return a.valid;
-    return a.fallback > b.fallback;
+// The player context of a collection ("playlist:<id>", "album:<id>", "artist:<id>", "liked"), "" for the others.
+QString contextOf(const QJsonObject &entry) {
+    const QString kind = entry.value("kind").toString();
+    const QString id = entry.value("id").toString();
+    if (kind == QLatin1String("auto"))
+        return id == QLatin1String("auto:liked") ? QStringLiteral("liked") : QString();
+    if (id.isEmpty())
+        return {};
+    if (kind == QLatin1String("playlist") || kind == QLatin1String("album") || kind == QLatin1String("artist"))
+        return kind + QLatin1Char(':') + id;
+    return {};
 }
 
 } // namespace
 
 QJsonArray LibrarySort::apply(const QJsonArray &entries, const QJsonArray &history, const QString &query,
-                              bool sortByRecents, bool descending) {
-    QVector<QJsonObject> sortable;
-    sortable.reserve(entries.size());
+                              const QString &sort, bool descending, const lv::Recents *recents) {
+    std::optional<lv::Sort> mode;
+    if (sort == QLatin1String("recents"))
+        mode = lv::Sort::Recents;
+    else if (sort == QLatin1String("added"))
+        mode = lv::Sort::Added;
+    else if (sort == QLatin1String("alpha") || sort == QLatin1String("name"))
+        mode = lv::Sort::Alpha;
+    else if (sort == QLatin1String("creator") || sort == QLatin1String("artist"))
+        mode = lv::Sort::Creator;
+
+    lv::PlayRecency played;
+    if (mode == lv::Sort::Recents)
+        played.build(history);
+
+    std::vector<lv::Item> items;
+    items.reserve(size_t(entries.size()));
     for (const QJsonValue &value : entries) {
         const QJsonObject entry = value.toObject();
-        if (!fuzzyMatch(entry, query))
-            continue;
-        sortable.append(entry);
-    }
-
-    QHash<QString, RecentValue> recentById;
-    if (sortByRecents) {
-        for (const QJsonValue &value : history) {
-            const QJsonObject event = value.toObject();
-            const QString id = event.value("id").toString();
-            if (id.isEmpty())
-                continue;
-            RecentValue candidate;
-            candidate.date = parseTimestamp(event.value("timestamp"));
-            candidate.valid = candidate.date.isValid();
-            candidate.fallback = event.value("timestamp").toString();
-            const auto existing = recentById.constFind(id);
-            if (existing == recentById.cend() || newer(candidate, existing.value()))
-                recentById.insert(id, candidate);
+        const QString kind = entry.value("kind").toString();
+        lv::Item item;
+        item.kind = kindOf(kind);
+        item.id = entry.value("id").toString();
+        item.name = entry.value("title").toString();
+        item.creator = creatorOf(entry);
+        if (entry.value("year").toInt() > 0)
+            item.released = QString::number(entry.value("year").toInt());
+        else
+            item.released = entry.value("releaseDate").toString();
+        // Bookmarked entries and the automatic lists (Liked Songs, Offline, Top, Cached) stay on top in every sort.
+        item.pinned = entry.value("bookmarked").toBool() || kind == QLatin1String("auto");
+        if (mode == lv::Sort::Added || mode == lv::Sort::Recents)
+            item.added = qint64(entry.value("added").toDouble());
+        if (mode == lv::Sort::Recents) {
+            lv::Signals times;
+            times.added = item.added;
+            const QString context = contextOf(entry);
+            qint64 playedHere = (recents && !context.isEmpty()) ? recents->at(context) : 0;
+            if (kind == QLatin1String("album"))
+                playedHere = std::max(playedHere, played.album(item.id));
+            else if (kind == QLatin1String("artist"))
+                playedHere = std::max(playedHere, played.artist(item.id, item.name));
+            else if (kind == QLatin1String("song") || kind.isEmpty())
+                playedHere = std::max(playedHere, played.song(item.id));
+            times.playedHere = playedHere;
+            item.recent = lv::recentsTime(times);
         }
+        items.push_back(std::move(item));
     }
 
-    std::stable_sort(sortable.begin(), sortable.end(),
-                     [&recentById, sortByRecents, descending](const QJsonObject &a, const QJsonObject &b) {
-                         const bool aPinned = a.value("bookmarked").toBool();
-                         const bool bPinned = b.value("bookmarked").toBool();
-                         if (aPinned != bPinned)
-                             return aPinned;
-                         if (!sortByRecents)
-                             return false;
-                         const auto aIt = recentById.constFind(a.value("id").toString());
-                         const auto bIt = recentById.constFind(b.value("id").toString());
-                         const bool aHasRecent = aIt != recentById.cend();
-                         const bool bHasRecent = bIt != recentById.cend();
-                         if (aHasRecent != bHasRecent)
-                             return aHasRecent;
-                         if (!aHasRecent)
-                             return false;
-                         const bool aNewer = newer(aIt.value(), bIt.value());
-                         const bool bNewer = newer(bIt.value(), aIt.value());
-                         if (aNewer == bNewer)
-                             return false;
-                         return descending ? aNewer : bNewer;
-                     });
+    // An unknown sort keeps the incoming order: no times, so everything is "undated" and follows its source position.
+    const lv::Model model(std::move(items));
+    lv::Query q;
+    q.sort = mode.value_or(lv::Sort::Recents);
+    q.filter = query;
+    std::vector<lv::Row> rows = model.order(q);
+
+    if (!descending && query.trimmed().isEmpty()) {
+        const auto firstUnpinned = std::stable_partition(
+            rows.begin(), rows.end(), [&](const lv::Row &r) { return model.items()[r.item].pinned; });
+        std::reverse(firstUnpinned, rows.end());
+    }
 
     QJsonArray result;
-    for (const QJsonObject &entry : sortable)
-        result.append(entry);
+    for (const lv::Row &row : rows)
+        result.append(entries.at(qsizetype(row.item)));
     return result;
+}
+
+QJsonArray LibrarySort::apply(const QJsonArray &entries, const QJsonArray &history, const QString &query,
+                              bool sortByRecents, bool descending) {
+    return apply(entries, history, query, sortByRecents ? QStringLiteral("recents") : QString(), descending, nullptr);
 }
 
 } // namespace velune

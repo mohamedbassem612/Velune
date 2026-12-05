@@ -68,7 +68,8 @@ void DesktopController::loadLyrics() {
     emit changed();
 }
 DesktopController::DesktopController(Library *l, MusicService *m, ConnectClient *c, Discovery *d, QObject *p)
-    : QObject(p), library(l), music(m), connectClient(c), discovery(d) {
+    : QObject(p), library(l), music(m), connectClient(c), discovery(d),
+      recentSearches(l->directory() + "/recent-searches.json") {
     backup = new BackupService(l->directory(), this);
     connect(&updater, &DesktopUpdater::changed,
         this, &DesktopController::updateChanged);
@@ -283,6 +284,15 @@ connect(music, &MusicService::artistPageReady, this,
     view["systemFont"] = QFontDatabase::systemFont(QFontDatabase::GeneralFont).family();
     view["version"] = QCoreApplication::applicationVersion();
     view["history"] = QJsonArray::fromStringList(music->searchSystem()->history());
+    libraryRecentsFile = l->directory() + "/library-recents.json";
+    libraryRecents = shade::libview::Recents::load(libraryRecentsFile);
+    // First run of the new recent searches: carry over the queries the old history kept (newest first there).
+    if (!recentSearches.fileExists()) {
+        const auto old = music->searchSystem()->history();
+        for (int i = old.size() - 1; i >= 0; --i)
+            recentSearches.recordQuery(old[i]);
+    }
+    view["recentSearches"] = recentSearches.toJson();
     refreshAccount();
     refreshConnections();
     refreshCatalog();
@@ -338,12 +348,97 @@ void DesktopController::refreshAccount() {
 void DesktopController::refreshLibrary() {
     auto catalog = music->libraryCatalog();
     const auto settings = music->searchSystem()->settings();
-    const QString catalogSort = sort == "recents" ? "added" : sort;
+    // Recents / Added / Alpha / Creator are ShadeTube's sorts (LibrarySort); the catalog only supplies the entries.
+    static const QStringList shadeSorts{"recents", "added", "alpha", "creator", "name", "artist"};
+    const bool shadeSort = shadeSorts.contains(sort) && section != "history";
+    const QString catalogSort = shadeSort ? "added" : sort;
     const auto entries = catalog->entries(section, scope, catalogSort, descending, settings);
     QJsonArray history;
     if (sort == "recents")
         history = catalog->entries("history", "all", "added", true, settings);
-    view["library"] = LibrarySort::apply(decorate(entries), history, libraryQuery, sort == "recents", descending);
+    // History keeps its own order (newest first); only the filter applies.
+    view["library"] = LibrarySort::apply(decorate(entries), history, libraryQuery, shadeSort ? sort : QString("source"),
+                                         descending, &libraryRecents);
+}
+void DesktopController::refreshRecentSearches() {
+    view["recentSearches"] = recentSearches.toJson();
+    emit changed();
+}
+void DesktopController::recordRecentSearchItem(const QJsonObject &item) {
+    const auto kind = item["kind"].toString("song");
+    if (kind != "artist" && kind != "album" && kind != "song" && kind != "playlist")
+        return;
+    recentSearches.record(shade::RecentItem::fromResult(item));
+    refreshRecentSearches();
+}
+void DesktopController::recordPlayContext(const QString &context) {
+    if (context.isEmpty())
+        return;
+    if (!libraryRecents.record(context, QDateTime::currentMSecsSinceEpoch()))
+        return;
+    libraryRecents.save(libraryRecentsFile);
+    if (sort == "recents") {
+        refreshLibrary();
+        emit changed();
+    }
+}
+// The library collection a play request belongs to: the collection itself, or the page that is open when the played
+// songs are that page's.
+QString DesktopController::playContext(const QJsonObject &item, const QJsonArray &items) const {
+    const auto kind = item["kind"].toString();
+    const auto id = item["id"].toString();
+    if ((kind == "playlist" || kind == "album" || kind == "artist") && !id.isEmpty())
+        return kind + ":" + (kind == "artist" ? item["browseId"].toString(id) : id);
+    if (kind == "auto" && id == "auto:liked")
+        return "liked";
+    if (!item.isEmpty() || items.isEmpty() || openedContext.isEmpty())
+        return {};
+    const auto first = items.first().toObject()["id"].toString();
+    if (first.isEmpty())
+        return {};
+    const auto contains = [&first](const QJsonArray &songs) {
+        for (const auto &value : songs)
+            if (value.toObject()["id"].toString() == first)
+                return true;
+        return false;
+    };
+    if (contains(view["collection"].toArray()))
+        return openedContext;
+    const auto page = view["artistPage"].toObject();
+    if (contains(page["popularSongs"].toArray()))
+        return openedContext;
+    for (const auto &section : page["sections"].toArray())
+        if (contains(section.toObject()["items"].toArray()))
+            return openedContext;
+    return {};
+}
+bool DesktopController::openLink(const QString &text) {
+    const auto link = shade::parseLink(text);
+    if (!link)
+        return false;
+    switch (link.kind) {
+    case shade::LinkKind::YouTubeVideo: {
+        Track track;
+        track.id = link.id;
+        track.title = "YouTube video";
+        track.musicVideo = true;
+        music->play({track});
+        break;
+    }
+    case shade::LinkKind::YouTubePlaylist:
+        music->playBrowse({}, link.id);
+        break;
+    case shade::LinkKind::YtmAlbum:
+        open(QJsonObject{{"kind", "album"}, {"id", link.id}, {"title", "Album"}});
+        break;
+    case shade::LinkKind::YtmArtist:
+        open(QJsonObject{{"kind", "artist"}, {"id", link.id}, {"browseId", link.id}, {"title", "Artist"}});
+        break;
+    default:
+        emit notification("Velune opens YouTube and YouTube Music links. Paste one of those, or search by name.");
+        break;
+    }
+    return true;
 }
 void DesktopController::refreshCatalog() {
     auto catalog = music->libraryCatalog();
@@ -482,6 +577,7 @@ void DesktopController::open(QJsonObject item) {
         const auto artistId = item["browseId"].toString(item["id"].toString());
         if (artistId.isEmpty())
             return;
+        openedContext = "artist:" + artistId;
         view["artistId"] = artistId;
         view["artistTitle"] = item["title"];
         view["artistPage"] = QJsonObject{};
@@ -492,6 +588,7 @@ void DesktopController::open(QJsonObject item) {
         emit changed();
         return;
     }
+    openedContext = playContext(item, {});
     view["collectionTitle"] = item["title"];
     view["collectionId"] = item["id"];
     view["collectionBusy"] = false;
@@ -571,6 +668,13 @@ void DesktopController::action(QString name, QVariantMap args) {
         query = a["query"].toString(query);
         filter = a["filter"].toString(filter);
         source = a["source"].toString(source);
+        if (a["submit"].toBool()) {
+            // A pasted YouTube / YouTube Music link opens instead of being searched for.
+            if (openLink(query))
+                return;
+            recentSearches.recordQuery(query);
+            refreshRecentSearches();
+        }
         groupedFilter = "all";
         groupedVisibleKind.clear();
         view["groupedFilter"] = groupedFilter;
@@ -631,16 +735,34 @@ void DesktopController::action(QString name, QVariantMap args) {
     }
     else if (name == "more")
         music->searchSystem()->loadMore();
-    else if (name == "historyRemove")
+    else if (name == "historyRemove") {
         music->searchSystem()->removeHistory(a["query"].toString());
-    else if (name == "historyClear")
+        if (recentSearches.removeQuery(a["query"].toString()))
+            refreshRecentSearches();
+    } else if (name == "recentSearchRemove") {
+        shade::RecentItem recent = shade::RecentItem::fromResult(item);
+        recent.kind = a["kind"].toString(recent.kind);
+        recent.id = a["id"].toString(recent.id);
+        recent.title = a["title"].toString(recent.title);
+        if (recentSearches.remove(recent)) {
+            if (recent.isQuery())
+                music->searchSystem()->removeHistory(recent.title);
+            refreshRecentSearches();
+        }
+    } else if (name == "historyClear") {
         music->searchSystem()->clearHistory();
+        recentSearches.clear();
+        refreshRecentSearches();
+    }
     else if (name == "listeningHistoryClear")
         music->libraryCatalog()->clearListeningHistory();
     else if (name == "explore")
         music->explore();
-    else if (name == "open")
+    else if (name == "open") {
+        if (a["fromSearch"].toBool())
+            recordRecentSearchItem(item);
         open(item);
+    }
     else if (name == "play") {
         auto items = a["items"].toArray();
         auto list = tracks(items);
@@ -649,8 +771,10 @@ void DesktopController::action(QString name, QVariantMap args) {
                 open(item);
             else
                 emit notification("Choose a song first.");
-        } else
+        } else {
             music->play(list, qBound(0, a["index"].toInt(), int(list.size()) - 1));
+            recordPlayContext(playContext(item, items));
+        }
     } else if (name == "radio")
         music->radio(Track::fromWire(item));
     else if (name == "like") {

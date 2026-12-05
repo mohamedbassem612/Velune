@@ -117,9 +117,10 @@ ApplicationWindow {
         if (name === "Available devices")
             backend.action("discover");
     }
-    function openItem(item) {
+    function openItem(item, fromSearch) {
         backend.action("open", {
-                "item": item
+                "item": item,
+                "fromSearch": !!fromSearch
             });
         if (item.kind === "artist") {
             root.artistItem = item;
@@ -351,8 +352,8 @@ ApplicationWindow {
             sortOptions: [
                 { "label": "Recently played", "value": "recents" },
                 { "label": "Recently added", "value": "added" },
-                { "label": "Title", "value": "name" },
-                { "label": "Artist", "value": "artist" },
+                { "label": "Alphabetical", "value": "alpha" },
+                { "label": "Artist / creator", "value": "creator" },
                 { "label": "Most played", "value": "playTime" },
                 { "label": "Duration", "value": "duration" }
             ]
@@ -427,7 +428,7 @@ ApplicationWindow {
                 uiScale: root.uiScale
 
                 openItem: function(item) {
-                    root.openItem(item)
+                    root.openItem(item, true)
                 }
 
                 menuItem: function(item) {

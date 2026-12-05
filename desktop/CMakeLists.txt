@@ -49,6 +49,10 @@ add_library(velune_core
     src/services/Mp3Tags.cpp
     src/services/CacheStorage.cpp
     src/services/BackupService.cpp
+    src/shade/ShadeText.cpp
+    src/shade/ShadeLibrary.cpp
+    src/shade/ShadeSearch.cpp
+    src/LibrarySort.cpp
 )
 
 target_include_directories(velune_core PUBLIC src)
@@ -63,8 +67,6 @@ qt_add_executable(velune
     src/DesktopController.cpp
     src/DesktopUpdater.cpp
     src/DesktopUpdater.h
-    src/LibrarySort.cpp
-    src/LibrarySort.h
 )
 
 target_link_libraries(velune PRIVATE
@@ -290,6 +292,10 @@ if(VELUNE_DOWNLOAD_TESTS)
     qt_add_executable(velune-storage-tests tests/StorageFeatureTests.cpp)
     target_link_libraries(velune-storage-tests PRIVATE velune_core Qt6::Test)
     add_test(NAME storage COMMAND velune-storage-tests)
+
+    qt_add_executable(velune-shade-tests tests/ShadeSearchLibraryTests.cpp)
+    target_link_libraries(velune-shade-tests PRIVATE velune_core Qt6::Test)
+    add_test(NAME shade-search-library COMMAND velune-shade-tests)
 
     qt_add_executable(velune-crossfade-tests tests/CrossfadeTests.cpp)
     target_link_libraries(velune-crossfade-tests PRIVATE velune_core Qt6::Test)

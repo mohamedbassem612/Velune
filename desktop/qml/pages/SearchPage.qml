@@ -322,7 +322,8 @@ ColumnLayout {
             backend.action("search", {
                 "query": text,
                 "filter": searchFilter.currentValue,
-                "source": searchSource.currentValue
+                "source": searchSource.currentValue,
+                "submit": true
             })
         }
         onTextEdited: suggestionTimer.restart()
@@ -419,7 +420,8 @@ ColumnLayout {
                     backend.action("search", {
                         "query": modelData,
                         "filter": searchFilter.currentValue,
-                        "source": searchSource.currentValue
+                        "source": searchSource.currentValue,
+                        "submit": true
                     })
                 }
             }
@@ -439,7 +441,7 @@ ColumnLayout {
             ColumnLayout {
                 Layout.fillWidth: true
                 spacing: 10
-                visible: (page.st.history || []).length > 0
+                visible: (page.st.recentSearches || []).length > 0
                 Text {
                     text: "Recent searches"
                     color: "white"
@@ -450,27 +452,37 @@ ColumnLayout {
                     Layout.fillWidth: true
                     spacing: 7
                     Repeater {
-                        model: page.st.history || []
+                        model: page.st.recentSearches || []
                         delegate: ActionButton {
-                            required property string modelData
-                            text: modelData
+                            required property var modelData
+                            text: modelData.isQuery
+                                  ? modelData.title
+                                  : (modelData.subtitle
+                                     ? modelData.title + " - " + modelData.subtitle
+                                     : modelData.title)
                             onClicked: {
-                                searchField.text = modelData
-                                backend.action("search", {
-                                    "query": modelData,
-                                    "filter": searchFilter.currentValue,
-                                    "source": searchSource.currentValue
-                                })
+                                if (modelData.isQuery) {
+                                    searchField.text = modelData.title
+                                    backend.action("search", {
+                                        "query": modelData.title,
+                                        "filter": searchFilter.currentValue,
+                                        "source": searchSource.currentValue,
+                                        "submit": true
+                                    })
+                                } else {
+                                    page.openItem(modelData.item)
+                                }
                             }
-                            onPressAndHold: backend.action("historyRemove", {
-                                "query": modelData
+                            onPressAndHold: backend.action("recentSearchRemove", {
+                                "kind": modelData.kind,
+                                "id": modelData.id,
+                                "title": modelData.title
                             })
                         }
                     }
                 }
                 ActionButton {
                     text: "Clear history"
-                    visible: (page.st.history || []).length > 0
                     onClicked: backend.action("historyClear")
                 }
             }
