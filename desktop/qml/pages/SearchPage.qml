@@ -5,6 +5,7 @@ import Velune 1.0
 ColumnLayout {
     id: page
     property var st: ({})
+    property string lastSentSearchQuery: ""
     property real uiScale: 1.0
     property var menuItem
     property var openItem
@@ -324,15 +325,19 @@ ColumnLayout {
                 "submit": true
             })
         }
-        onTextEdited: suggestionTimer.restart()
+        onTextEdited: liveSearchTimer.restart()
         Timer {
-            id: suggestionTimer
-            interval: 220
+            id: liveSearchTimer
+            interval: 300
             onTriggered: {
-                if (searchField.text.trim().length > 0)
-                    backend.action("suggest", {
-                        "query": searchField.text
-                    })
+                var query = searchField.text.trim()
+                if (query.length === 0 || query === page.lastSentSearchQuery)
+                    return
+
+                page.lastSentSearchQuery = query
+                backend.action("search", {
+                    "query": searchField.text
+                })
             }
         }
     }
@@ -358,27 +363,6 @@ ColumnLayout {
             implicitHeight: 28
         }
     }
-    Flow {
-        Layout.fillWidth: true
-        spacing: 5
-        visible: !page.categoryOpen &&
-                 searchField.activeFocus &&
-                 searchField.text.length > 0
-        Repeater {
-            model: ((page.st.suggestions || {}).queries || []).slice(0, 5)
-            delegate: ActionButton {
-                required property string modelData
-                text: modelData
-                onClicked: {
-                    searchField.text = modelData
-                    backend.action("search", {
-                        "query": modelData,
-                        "submit": true
-                    })
-                }
-            }
-        }
-    }
     ScrollView {
         id: moodsView
         Layout.fillWidth: true
@@ -402,32 +386,165 @@ ColumnLayout {
                 }
                 Flow {
                     Layout.fillWidth: true
-                    spacing: 7
+                    spacing: 10
+
                     Repeater {
                         model: page.st.recentSearches || []
-                        delegate: ActionButton {
+
+                        delegate: Rectangle {
+                            id: recentCard
                             required property var modelData
-                            text: modelData.isQuery
-                                  ? modelData.title
-                                  : (modelData.subtitle
-                                     ? modelData.title + " - " + modelData.subtitle
-                                     : modelData.title)
-                            onClicked: {
-                                if (modelData.isQuery) {
-                                    searchField.text = modelData.title
-                                    backend.action("search", {
-                                        "query": modelData.title,
-                                        "submit": true
-                                    })
-                                } else {
-                                    page.openItem(modelData.item)
+
+                            width: 240
+                            height: 72
+                            radius: 12
+                            color: "#161616"
+
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: 10
+                                anchors.rightMargin: 30
+                                spacing: 10
+
+                                Item {
+                                    Layout.preferredWidth: 48
+                                    Layout.preferredHeight: 48
+
+                                    Rectangle {
+                                        anchors.fill: parent
+                                        radius: recentCard.modelData.kind === "artist" ? 24 : 8
+                                        color: "#292929"
+                                        visible: !recentCard.modelData.isQuery
+                                        clip: true
+
+                                        Image {
+                                            anchors.fill: parent
+                                            source: recentCard.modelData.thumbnail || ""
+                                            fillMode: Image.PreserveAspectCrop
+                                            asynchronous: true
+                                            visible: source.toString().length > 0
+                                        }
+                                    }
+
+                                    Item {
+                                        anchors.fill: parent
+                                        visible: !!recentCard.modelData.isQuery
+
+                                        Rectangle {
+                                            width: 18
+                                            height: 18
+                                            radius: 9
+                                            color: "transparent"
+                                            border.width: 2
+                                            border.color: "#9a9a9a"
+                                            anchors.centerIn: parent
+                                            anchors.horizontalCenterOffset: -3
+                                            anchors.verticalCenterOffset: -3
+                                        }
+
+                                        Rectangle {
+                                            width: 11
+                                            height: 2
+                                            radius: 1
+                                            color: "#9a9a9a"
+                                            anchors.centerIn: parent
+                                            anchors.horizontalCenterOffset: 10
+                                            anchors.verticalCenterOffset: 10
+                                            rotation: 45
+                                        }
+                                    }
+                                }
+
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 3
+
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: recentCard.modelData.title || ""
+                                        color: "white"
+                                        font.pixelSize: 15
+                                        elide: Text.ElideRight
+                                    }
+
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: {
+                                            var entry = recentCard.modelData
+                                            if (entry.subtitle && entry.subtitle.length > 0)
+                                                return entry.subtitle
+                                            if (entry.isQuery)
+                                                return "Search"
+
+                                            var kind = entry.kind || ""
+                                            return kind.length > 0
+                                                    ? kind.charAt(0).toUpperCase() + kind.slice(1)
+                                                    : ""
+                                        }
+                                        color: "#9a9a9a"
+                                        font.pixelSize: 12
+                                        elide: Text.ElideRight
+                                    }
                                 }
                             }
-                            onPressAndHold: backend.action("recentSearchRemove", {
-                                "kind": modelData.kind,
-                                "id": modelData.id,
-                                "title": modelData.title
-                            })
+
+                            MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: {
+                                    if (recentCard.modelData.isQuery) {
+                                        searchField.text = recentCard.modelData.title
+                                        backend.action("search", {
+                                            "query": recentCard.modelData.title,
+                                            "submit": true
+                                        })
+                                    } else {
+                                        page.openItem(recentCard.modelData.item)
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                width: 20
+                                height: 20
+                                radius: 10
+                                color: "transparent"
+                                anchors.top: parent.top
+                                anchors.right: parent.right
+                                anchors.topMargin: 5
+                                anchors.rightMargin: 5
+                                z: 2
+
+                                Rectangle {
+                                    width: 11
+                                    height: 1.5
+                                    radius: 1
+                                    color: "#9a9a9a"
+                                    anchors.centerIn: parent
+                                    rotation: 45
+                                }
+
+                                Rectangle {
+                                    width: 11
+                                    height: 1.5
+                                    radius: 1
+                                    color: "#9a9a9a"
+                                    anchors.centerIn: parent
+                                    rotation: -45
+                                }
+
+                                MouseArea {
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: {
+                                        backend.action("recentSearchRemove", {
+                                            "kind": recentCard.modelData.kind,
+                                            "id": recentCard.modelData.id,
+                                            "title": recentCard.modelData.title
+                                        })
+                                    }
+                                }
+                            }
                         }
                     }
                 }
