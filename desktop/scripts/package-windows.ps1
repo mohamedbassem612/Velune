@@ -16,6 +16,24 @@ Write-Host "cmake --install staged under $installed :"
 Get-ChildItem -Recurse -Name $installed | ForEach-Object { Write-Host "  $_" }
 Copy-Item "$installed/bin/velune.exe", "$installed/bin/velune-login.exe", "$installed/bin/velune-updater-helper.exe" $package
 Copy-Item "$installed/native/velune-audio.exe" "$package/native/"
+
+# The Velune QML module's qmldir is generated at build time and is not embedded in
+# the resource system, so the packaged app cannot import its own module types
+# unless that metadata sits next to the executable (Linux packages ship it the same way).
+$moduleCandidates = @("$build/Velune", "$build/Release/Velune", "$installed/Velune")
+$moduleSource = $moduleCandidates | Where-Object { Test-Path -LiteralPath (Join-Path $_ 'qmldir') } | Select-Object -First 1
+if (-not $moduleSource) {
+    $moduleSource = Get-ChildItem -Path $build -Directory -Recurse -Filter 'Velune' -ErrorAction SilentlyContinue |
+        Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'qmldir') } |
+        Sort-Object { $_.FullName.Length } |
+        Select-Object -First 1 |
+        ForEach-Object { $_.FullName }
+}
+if (-not $moduleSource) { throw 'The generated Velune QML module (qmldir) was not found in the build tree' }
+$stagedModule = Join-Path $package 'Velune'
+New-Item -ItemType Directory -Force $stagedModule | Out-Null
+Copy-Item -Path (Join-Path $moduleSource '*') -Destination $stagedModule -Recurse -Force
+Write-Host "Staged Velune QML module metadata from $moduleSource"
 $qt = $env:QT_ROOT_DIR
 $keychainDll = "$env:RUNNER_TEMP/qtkeychain/install/bin/qt6keychain.dll"
 Write-Host "QT_ROOT_DIR = $qt"
