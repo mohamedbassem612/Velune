@@ -116,14 +116,34 @@ Remove-Item Env:QT_PLUGIN_PATH, Env:QML2_IMPORT_PATH, Env:QML_IMPORT_PATH -Error
 # velune.exe is a GUI-subsystem app and cannot print to the console, and a GUI
 # process does not exit on --version when started from a headless CI session.
 # Smoke-test it as a GUI app instead: it must launch and stay alive.
+# Qt on Windows sends qCritical/qWarning to OutputDebugString when no console is
+# attached, so a GUI-subsystem exe hides its own diagnostics. Force stderr.
+$env:QT_ASSUME_STDERR_HAS_CONSOLE = '1'
+$env:QT_FORCE_STDERR_LOGGING = '1'
+$env:QML_IMPORT_TRACE = '1'
+
+Write-Host '--- package deployment ---'
+foreach ($p in @('qt.conf', 'Qt6Qml.dll', 'Qt6Quick.dll', 'Qt6QuickControls2.dll', 'Qt6QuickTemplates2.dll', 'qml/QtQuick/Controls/Basic/qmldir')) {
+    Write-Host ("{0,-40} {1}" -f $p, (Test-Path -LiteralPath (Join-Path $package $p)))
+}
+if (Test-Path -LiteralPath (Join-Path $package 'qml')) {
+    Get-ChildItem (Join-Path $package 'qml') -Recurse -File | ForEach-Object { $_.FullName.Substring($package.Length + 1) } | Sort-Object | Write-Host
+} else {
+    Write-Host 'package has no qml directory'
+}
+
 $guiOut = Join-Path $env:RUNNER_TEMP 'velune-gui.out'
 $guiErr = Join-Path $env:RUNNER_TEMP 'velune-gui.err'
 $gui = Start-Process -FilePath "$package/velune.exe" -PassThru -RedirectStandardOutput $guiOut -RedirectStandardError $guiErr
 Start-Sleep -Seconds 10
 if ($gui.HasExited) {
-    $guiStdout = if (Test-Path -LiteralPath $guiErr) { Get-Content -Raw -LiteralPath $guiErr } else { '' }
-    $guiStderr = if (Test-Path -LiteralPath $guiOut) { Get-Content -Raw -LiteralPath $guiOut } else { '' }
-    throw "velune.exe exited during startup with code $($gui.ExitCode)`n--- stdout ---`n$guiStderr`n--- stderr ---`n$guiStdout"
+    $guiStdout = if (Test-Path -LiteralPath $guiOut) { Get-Content -Raw -LiteralPath $guiOut } else { '' }
+    $guiStderr = if (Test-Path -LiteralPath $guiErr) { Get-Content -Raw -LiteralPath $guiErr } else { '' }
+    Write-Host '--- velune.exe stdout ---'
+    $guiStdout
+    Write-Host '--- velune.exe stderr ---'
+    $guiStderr
+    throw "velune.exe exited during startup with code $($gui.ExitCode)"
 }
 Stop-Process -Id $gui.Id -Force
 # The updater helper is a Qt Core program with a native Win32 window: it must start from the
