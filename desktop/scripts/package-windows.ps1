@@ -116,9 +116,15 @@ Remove-Item Env:QT_PLUGIN_PATH, Env:QML2_IMPORT_PATH, Env:QML_IMPORT_PATH -Error
 # velune.exe is a GUI-subsystem app and cannot print to the console, and a GUI
 # process does not exit on --version when started from a headless CI session.
 # Smoke-test it as a GUI app instead: it must launch and stay alive.
-$gui = Start-Process -FilePath "$package/velune.exe" -PassThru
+$guiOut = Join-Path $env:RUNNER_TEMP 'velune-gui.out'
+$guiErr = Join-Path $env:RUNNER_TEMP 'velune-gui.err'
+$gui = Start-Process -FilePath "$package/velune.exe" -PassThru -RedirectStandardOutput $guiOut -RedirectStandardError $guiErr
 Start-Sleep -Seconds 10
-if ($gui.HasExited) { throw "velune.exe exited during startup with code $($gui.ExitCode)" }
+if ($gui.HasExited) {
+    $guiStdout = if (Test-Path -LiteralPath $guiErr) { Get-Content -Raw -LiteralPath $guiErr } else { '' }
+    $guiStderr = if (Test-Path -LiteralPath $guiOut) { Get-Content -Raw -LiteralPath $guiOut } else { '' }
+    throw "velune.exe exited during startup with code $($gui.ExitCode)`n--- stdout ---`n$guiStderr`n--- stderr ---`n$guiStdout"
+}
 Stop-Process -Id $gui.Id -Force
 # The updater helper is a Qt Core program with a native Win32 window: it must start from the
 # package with Qt6Core.dll alone. Started without arguments it rejects the command line and
