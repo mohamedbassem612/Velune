@@ -117,15 +117,19 @@ QJsonArray LibrarySort::apply(const QJsonArray &entries, const QJsonArray &histo
         std::reverse(firstUnpinned, rows.end());
     }
 
+    // The list's right-hand column: when it was last played / added, for those sorts (only real epoch times: some
+    // entries count versions instead).
+    constexpr qint64 kEpochMs = 100000000000LL;
     QJsonArray result;
-    for (const lv::Row &row : rows)
-        result.append(entries.at(qsizetype(row.item)));
+    for (const lv::Row &row : rows) {
+        QJsonObject entry = entries.at(qsizetype(row.item)).toObject();
+        const lv::Item &item = model.items()[row.item];
+        const qint64 time = mode == lv::Sort::Recents ? item.recent : mode == lv::Sort::Added ? item.added : 0;
+        if (time > kEpochMs)
+            entry["metaTime"] = double(time);
+        result.append(entry);
+    }
     return result;
-}
-
-QJsonArray LibrarySort::apply(const QJsonArray &entries, const QJsonArray &history, const QString &query,
-                              bool sortByRecents, bool descending) {
-    return apply(entries, history, query, sortByRecents ? QStringLiteral("recents") : QString(), descending, nullptr);
 }
 
 } // namespace velune

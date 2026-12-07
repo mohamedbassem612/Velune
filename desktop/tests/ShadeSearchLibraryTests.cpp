@@ -305,8 +305,18 @@ class ShadeSearchLibraryTests : public QObject {
         QCOMPARE(order("added", {}, false), (QStringList{"pl3", "pl1", "pl2"})); // reversed, pins still first
         QCOMPARE(order("alpha", "zet"), (QStringList{"pl1"}));
         QCOMPARE(order("playTime"), (QStringList{"pl3", "pl1", "pl2"}));         // unknown sort: source order
-        // The legacy overload keeps working.
-        QCOMPARE(LibrarySort::apply(entries, {}, "alp", false, true).size(), 1);
+        QCOMPARE(LibrarySort::apply(entries, {}, "alp", QString("source")).size(), 1);
+    }
+    void applyAddsTheTimeForTheListsMetaColumn() {
+        const double ms = 1767225600000.0; // an epoch time in ms
+        QJsonArray entries{
+            QJsonObject{{"id", "a"}, {"kind", "playlist"}, {"title", "A"}, {"added", ms}},
+            QJsonObject{{"id", "b"}, {"kind", "playlist"}, {"title", "B"}, {"added", 7.0}}, // a version counter
+        };
+        const auto added = LibrarySort::apply(entries, {}, {}, "added", true);
+        QCOMPARE(added[0].toObject()["metaTime"].toDouble(), ms);
+        QVERIFY(!added[1].toObject().contains("metaTime"));
+        QVERIFY(!LibrarySort::apply(entries, {}, {}, "alpha", true)[0].toObject().contains("metaTime"));
     }
     void applyUsesRecentsRecordAndListeningHistory() {
         QJsonArray entries{

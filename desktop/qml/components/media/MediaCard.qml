@@ -41,6 +41,7 @@ Item {
     property bool selected: false
     property bool showPlayButton: true
     property bool showMenuButton: false
+    property bool pinned: false
 
     property int artworkRadius: circularArtwork
                                 ? Metrics.radiusCircle
@@ -236,22 +237,33 @@ Item {
                 verticalAlignment: Text.AlignVCenter
             }
 
-            Text {
+            RowLayout {
                 Layout.fillWidth: true
+                visible: card.subtitle.length > 0 || card.pinned
+                spacing: Metrics.space1
 
-                visible: card.subtitle.length > 0
+                GraphicIcon {
+                    visible: card.pinned
+                    name: "pin"
+                    width: 12
+                    height: 12
+                }
 
-                text: card.subtitle
+                Text {
+                    Layout.fillWidth: true
 
-                color: Theme.fgSecondary
+                    text: card.subtitle
 
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.fontSecondary
-                font.weight: Theme.weightRegular
+                    color: Theme.fgSecondary
 
-                maximumLineCount: 2
-                wrapMode: Text.WordWrap
-                elide: Text.ElideRight
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontSecondary
+                    font.weight: Theme.weightRegular
+
+                    maximumLineCount: 2
+                    wrapMode: Text.WordWrap
+                    elide: Text.ElideRight
+                }
             }
         }
     }

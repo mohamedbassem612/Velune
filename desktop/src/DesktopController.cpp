@@ -1,4 +1,5 @@
 #include "DesktopController.h"
+#include <optional>
 #include "LibrarySort.h"
 #include <QCoreApplication>
 #include <QDateTime>
@@ -345,6 +346,20 @@ void DesktopController::refreshAccount() {
     view["loggedIn"] = music->loggedIn();
     view["loginPending"] = music->loginPending();
 }
+namespace {
+// The Library tab a catalog section is (ShadeTube keeps one sort and one view per tab); History has none.
+std::optional<shade::libview::Tab> libraryTab(const QString &section) {
+    using shade::libview::Tab;
+    if (section == "playlists")
+        return Tab::Playlists;
+    if (section == "albums")
+        return Tab::Albums;
+    if (section == "artists")
+        return Tab::Artists;
+    return std::nullopt;
+}
+} // namespace
+
 void DesktopController::refreshLibrary() {
     auto catalog = music->libraryCatalog();
     const auto settings = music->searchSystem()->settings();
@@ -357,8 +372,17 @@ void DesktopController::refreshLibrary() {
     if (sort == "recents")
         history = catalog->entries("history", "all", "added", true, settings);
     // History keeps its own order (newest first); only the filter applies.
-    view["library"] = LibrarySort::apply(decorate(entries), history, libraryQuery, shadeSort ? sort : QString("source"),
+    const auto decorated = decorate(entries);
+    view["library"] = LibrarySort::apply(decorated, history, libraryQuery, shadeSort ? sort : QString("source"),
                                          descending, &libraryRecents);
+    view["libraryTotal"] = decorated.size();
+    // "name" / "artist" are the earlier ids of Alphabetical / Creator.
+    view["librarySort"] = sort == "name" ? QString("alpha") : sort == "artist" ? QString("creator") : sort;
+    const auto tab = libraryTab(section);
+    view["libraryTab"] = tab ? shade::libview::tabId(*tab) : QString();
+    view["libraryView"] = tab ? shade::libview::viewId(shade::libview::viewFor(
+                                    catalog->preferences()["libraryViews"].toObject()[shade::libview::tabId(*tab)].toString()))
+                              : QString("list");
 }
 void DesktopController::refreshRecentSearches() {
     view["recentSearches"] = recentSearches.toJson();
@@ -665,10 +689,32 @@ void DesktopController::action(QString name, QVariantMap args) {
     else if (name == "library") {
         section = a["section"].toString(section);
         scope = a["scope"].toString(scope);
-        sort = a["sort"].toString(sort);
         descending = a["descending"].toBool(descending);
+        auto catalog = music->libraryCatalog();
+        if (const auto tab = libraryTab(section)) {
+            // ShadeTube's Library: one sort per tab (Recents unless chosen), remembered; Artists have no Creator order.
+            const QString id = shade::libview::tabId(*tab);
+            auto sorts = catalog->preferences()["librarySorts"].toObject();
+            if (a.contains("sort") && shade::libview::parseSort(a["sort"].toString())) {
+                sorts[id] = shade::libview::sortId(shade::libview::sortFor(*tab, a["sort"].toString()));
+                catalog->setPreferences(QJsonObject{{"librarySorts", sorts}});
+            }
+            sort = shade::libview::sortId(shade::libview::sortFor(*tab, sorts[id].toString()));
+        } else {
+            sort = a["sort"].toString(sort);
+        }
         refreshLibrary();
         emit changed();
+    } else if (name == "libraryView") {
+        // Grid / list of the tab shown, remembered per tab.
+        if (const auto tab = libraryTab(a["section"].toString(section))) {
+            const QString id = shade::libview::tabId(*tab);
+            auto views = music->libraryCatalog()->preferences()["libraryViews"].toObject();
+            views[id] = shade::libview::viewId(shade::libview::viewFor(a["view"].toString()));
+            music->libraryCatalog()->setPreferences(QJsonObject{{"libraryViews", views}});
+            refreshLibrary();
+            emit changed();
+        }
     } else if (name == "libraryQuery") {
         libraryQuery = a["query"].toString();
         refreshLibrary();

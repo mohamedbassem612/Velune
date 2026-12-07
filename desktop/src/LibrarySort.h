@@ -25,9 +25,6 @@ class LibrarySort {
     static QJsonArray apply(const QJsonArray &entries, const QJsonArray &history, const QString &query,
                             const QString &sort, bool descending = true,
                             const shade::libview::Recents *recents = nullptr);
-    // The earlier two-state form: recents (true) or the incoming order (false).
-    static QJsonArray apply(const QJsonArray &entries, const QJsonArray &history, const QString &query = {},
-                            bool sortByRecents = false, bool descending = true);
 };
 
 } // namespace velune

@@ -237,6 +237,7 @@ qt_add_resources(velune assets
         assets/fonts/BricolageGrotesque.ttf
         assets/fonts/JetBrainsMono.ttf
         assets/icons/heart.svg
+        assets/icons/pin.svg
         assets/icons/playlist.svg
         assets/icons/plus.svg
         assets/icons/import.svg

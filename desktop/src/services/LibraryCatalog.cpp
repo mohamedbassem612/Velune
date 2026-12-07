@@ -65,6 +65,8 @@ LibraryCatalog::LibraryCatalog(Library *source, SearchEngine::Transport send, QO
     prefs["lyricsFontSize"] = 18;
     prefs["lyricsLineHeight"] = 1.4;
     prefs["crossfadeSeconds"] = 0;
+    prefs["librarySorts"] = QJsonObject{}; // Library tab -> sort (ShadeTube keeps one per tab)
+    prefs["libraryViews"] = QJsonObject{}; // Library tab -> grid / list
     QFile file(library->directory() + "/catalog.json");
     if (file.open(QIODevice::ReadOnly)) {
         auto data = QJsonDocument::fromJson(file.readAll()).object();
@@ -113,6 +115,9 @@ void LibraryCatalog::setPreferences(QJsonObject patch) {
     next["lyricsFontSize"] = qBound(12, next["lyricsFontSize"].toInt(18), 40);
     next["lyricsLineHeight"] = qBound(1.0, next["lyricsLineHeight"].toDouble(1.4), 2.0);
     next["crossfadeSeconds"] = qBound(0, next["crossfadeSeconds"].toInt(), 12);
+    for (auto key : {"librarySorts", "libraryViews"})
+        if (!next[key].isObject())
+            next[key] = prefs[key];
     if (next == prefs)
         return;
     if (next["pauseListeningHistory"] != prefs["pauseListeningHistory"]) {

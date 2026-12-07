@@ -349,18 +349,10 @@ ApplicationWindow {
                 { "label": "Offline", "value": "offline" },
                 { "label": "Fully offline", "value": "fullOffline" }
             ]
-            sortOptions: [
-                { "label": "Recently played", "value": "recents" },
-                { "label": "Recently added", "value": "added" },
-                { "label": "Alphabetical", "value": "alpha" },
-                { "label": "Artist / creator", "value": "creator" },
-                { "label": "Most played", "value": "playTime" },
-                { "label": "Duration", "value": "duration" }
-            ]
             selectedSection: root.section
             selectedScope: root.scope
-            selectedSort: "added"
-            selectedView: root.grid ? "grid" : "list"
+            selectedSort: root.st.librarySort || "recents"
+            selectedView: root.st.libraryView || (root.grid ? "grid" : "list")
             items: root.st.library || []
             openItem: function(item) { root.openItem(item) }
             playItems: function(items, index) { root.playItems(items, index) }
@@ -379,7 +371,17 @@ ApplicationWindow {
             }
             sortChanged: function(sort) { backend.action("library", { "sort": sort }) }
             searchChanged: function(text) { backend.action("libraryQuery", { "query": text }) }
-            viewChanged: function(view) { root.grid = (view === "grid") }
+            viewChanged: function(view) {
+                root.grid = (view === "grid")
+                backend.action("libraryView", { "section": root.section, "view": view })
+            }
+            playCollection: function(entry) {
+                const tracks = entry.localTracks || []
+                if (tracks.length > 0)
+                    backend.action("play", { "item": entry, "items": tracks, "index": 0 })
+                else
+                    root.openItem(entry)
+            }
             createAction: function() {
                 root.selectedItem = {}
                 playlistTitle.text = ""
