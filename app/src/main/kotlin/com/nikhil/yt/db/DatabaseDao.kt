@@ -308,6 +308,9 @@ interface DatabaseDao {
     @Query("SELECT song.* FROM song JOIN song_album_map ON song.id = song_album_map.songId WHERE song_album_map.albumId = :albumId")
     fun albumSongs(albumId: String): Flow<List<Song>>
 
+    @Query("SELECT songId FROM song_album_map WHERE albumId = :albumId ORDER BY `index`")
+    fun albumSongIds(albumId: String): Flow<List<String>>
+
     @Transaction
     @Query("SELECT * FROM playlist_song_map WHERE playlistId = :playlistId ORDER BY position")
     fun playlistSongs(playlistId: String): Flow<List<PlaylistSong>>
