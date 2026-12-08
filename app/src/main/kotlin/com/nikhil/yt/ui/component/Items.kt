@@ -532,7 +532,6 @@ fun AlbumListItem(
     thumbnailContent = {
         ItemThumbnail(
             thumbnailUrl = album.album.thumbnailUrl,
-            songId = com.nikhil.yt.utils.rememberAlbumCoverSongId(album.id),
             isActive = isActive,
             isPlaying = isPlaying,
             shape = RoundedCornerShape(ThumbnailCornerRadius),
@@ -608,7 +607,6 @@ fun AlbumGridItem(
 
         ItemThumbnail(
             thumbnailUrl = album.album.thumbnailUrl,
-            songId = com.nikhil.yt.utils.rememberAlbumCoverSongId(album.id),
             isActive = isActive,
             isPlaying = isPlaying,
             shape = RoundedCornerShape(GridThumbnailCornerRadius),
@@ -1154,7 +1152,6 @@ fun LocalAlbumsGrid(
     subtitle: String,
     badges: @Composable RowScope.() -> Unit = {},
     thumbnailUrl: String?,
-    songId: String? = null,
     isActive: Boolean = false,
     isPlaying: Boolean = false,
     fillMaxWidth: Boolean = false,
@@ -1166,7 +1163,6 @@ fun LocalAlbumsGrid(
     thumbnailContent = {
         LocalThumbnail(
             thumbnailUrl = thumbnailUrl,
-            songId = songId,
             isActive = isActive,
             isPlaying = isPlaying,
             shape = RoundedCornerShape(GridThumbnailCornerRadius),
