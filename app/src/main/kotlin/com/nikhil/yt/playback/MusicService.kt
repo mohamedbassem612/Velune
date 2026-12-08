@@ -4562,6 +4562,17 @@ class MusicService :
                 com.nikhil.yt.utils.CoverStore.saveFromUrl(this, id, url)
                 left--
             }
+
+            // Album covers get their own permanent copy too (id "album:<albumId>").
+            var albumsLeft = 60
+            for (album in database.albumsWithThumbnail()) {
+                if (albumsLeft <= 0) break
+                val albumId = com.nikhil.yt.utils.albumCoverId(album.id) ?: continue
+                val url = album.thumbnailUrl ?: continue
+                if (com.nikhil.yt.utils.CoverStore.hasSavedCover(this, albumId)) continue
+                com.nikhil.yt.utils.CoverStore.saveFromUrl(this, albumId, url)
+                albumsLeft--
+            }
         }.onFailure { Timber.tag("CoverStore").w(it, "Cover maintenance failed") }
     }
 

@@ -166,11 +166,12 @@ fun AlbumScreen(
     val surfaceColor = MaterialTheme.colorScheme.surface
 
     // Extract gradient colors from album cover
-    LaunchedEffect(albumWithSongs?.album?.thumbnailUrl) {
+    val albumCoverSongId = com.nikhil.yt.utils.rememberAlbumCoverSongId(albumWithSongs?.album?.id)
+    LaunchedEffect(albumWithSongs?.album?.thumbnailUrl, albumCoverSongId) {
         val thumbnailUrl = albumWithSongs?.album?.thumbnailUrl
         if (thumbnailUrl != null) {
             val request = ImageRequest.Builder(context)
-                .data(thumbnailUrl)
+                .data(com.nikhil.yt.utils.songArtworkModel(albumCoverSongId, thumbnailUrl))
                 .size(Size(PlayerColorExtractor.Config.IMAGE_SIZE, PlayerColorExtractor.Config.IMAGE_SIZE))
                 .allowHardware(false)
                 .build()
@@ -422,7 +423,7 @@ fun AlbumScreen(
                                 shape = RoundedCornerShape(16.dp)
                             ) {
                                 AsyncImage(
-                                    model = albumWithSongs.album.thumbnailUrl,
+                                    model = com.nikhil.yt.utils.songArtworkModel(albumCoverSongId, albumWithSongs.album.thumbnailUrl),
                                     contentDescription = null,
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize()

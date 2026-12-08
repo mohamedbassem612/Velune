@@ -547,6 +547,7 @@ fun StatsScreen(
                                     makeTimeString(album.timeListened?.toLong()),
                                 ),
                                 thumbnailUrl = album.album.thumbnailUrl,
+                                songId = com.nikhil.yt.utils.rememberAlbumCoverSongId(album.id),
                                 isActive = album.id == mediaMetadata?.album?.id,
                                 isPlaying = isPlaying,
                                 modifier =
