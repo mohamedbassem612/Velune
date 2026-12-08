@@ -714,7 +714,8 @@ fun AlbumScreen(
                 ) { index, songWrapper ->
                     SongListItem(
                         song = songWrapper.item,
-                        albumIndex = index + 1,
+                        coverId = albumCoverSongId,
+                        coverUrl = albumWithSongs?.album?.thumbnailUrl,
                         isActive = songWrapper.item.id == mediaMetadata?.id,
                         isPlaying = isPlaying,
                         showInLibraryIcon = true,

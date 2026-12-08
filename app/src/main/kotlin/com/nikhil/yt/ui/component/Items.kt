@@ -283,6 +283,8 @@ fun SongListItem(
     song: Song,
     modifier: Modifier = Modifier,
     albumIndex: Int? = null,
+    coverId: String? = null,
+    coverUrl: String? = null,
     viewCountText: String? = null,
     showLikedIcon: Boolean = true,
     showInLibraryIcon: Boolean = false,
@@ -322,8 +324,8 @@ fun SongListItem(
             badges = badges,
             thumbnailContent = {
                 ItemThumbnail(
-                    thumbnailUrl = song.song.thumbnailUrl,
-                    songId = song.id,
+                    thumbnailUrl = coverUrl ?: song.song.thumbnailUrl,
+                    songId = coverId ?: song.id,
                     albumIndex = albumIndex,
                     isSelected = isSelected,
                     isActive = isActive,
