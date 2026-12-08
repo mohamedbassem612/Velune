@@ -39,6 +39,10 @@ import com.nikhil.yt.utils.rememberPreference
 // Keep these entries in sync with docs/release-notes/v<version>.md.
 // CI checks that the current release notes and this list match exactly.
 private val WhatsNewContent: Map<String, List<String>> = mapOf(
+    "1.4.24" to listOf(
+        "Album covers now load for albums in your library.",
+        "Album covers are saved on your device, so they still show without internet."
+    ),
     "1.4.16" to listOf(
         "Welcome back screen after updating",
         "Old player removed from settings",
