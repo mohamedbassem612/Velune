@@ -39,6 +39,11 @@ import com.nikhil.yt.utils.rememberPreference
 // Keep these entries in sync with docs/release-notes/v<version>.md.
 // CI checks that the current release notes and this list match exactly.
 private val WhatsNewContent: Map<String, List<String>> = mapOf(
+    "1.4.26" to listOf(
+        "Playlist suggestions now come from the songs inside the playlist and your listening taste, not the playlist name.",
+        "Songs already in the playlist, disliked songs and heavy skips are never suggested.",
+        "Refresh adds a little variation so the list is not identical every time."
+    ),
     "1.4.25" to listOf(
         "Album pages now show the album cover on each song, in place of the track number."
     ),
