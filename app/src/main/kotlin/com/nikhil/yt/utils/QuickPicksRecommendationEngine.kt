@@ -18,6 +18,8 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
 import java.time.ZoneId
+import kotlin.math.exp
+import kotlin.random.Random
 import javax.inject.Inject
 
 /** Bounded candidate retrieval; a failed chart/seed never discards other sources. */
@@ -82,6 +84,85 @@ class QuickPicksRecommendationEngine @Inject constructor(private val database: M
             add(song, QuickPicksRecommender.Candidate(song.track(), trend = trend))
         }
         QuickPicksRecommender.rank(candidates, profile, System.currentTimeMillis(), shownIds)
+            .mapNotNull { songsById[it.id] }
+    }
+
+    /**
+     * Suggestions for one playlist ("You might like"). Same ranking policy as Quick picks, but the
+     * seeds are the playlist's own songs, so results match the music in it and not its name:
+     * - seeds: up to 8 playlist songs (max 2 per artist), stronger when the listener plays or likes
+     *   them, weaker when skipped; on refresh the weights get a little random jitter
+     * - candidates: YouTube related songs of every seed; a song related to several seeds scores higher
+     * - taste: the listener's artist affinity (history and likes) plus the artists inside the playlist
+     * - gates: songs already in the playlist, disliked songs (unless liked again) and songs the
+     *   listener skips a lot are never suggested
+     */
+    suspend fun recommendForPlaylist(
+        playlistSongs: List<Song>,
+        hideExplicit: Boolean,
+        hideVideo: Boolean,
+        dislikedIds: Set<String>,
+        shownIds: Set<String>,
+        limit: Int = 40,
+    ): List<SongItem> = supervisorScope {
+        val base = profile()
+        val blocked = dislikedIds - base.likedIds
+        val inPlaylist = playlistSongs.map { it.id }.toSet()
+        val random = Random.Default
+
+        val seedPool = playlistSongs
+            .filter { !it.song.isLocal && it.id !in blocked && (base.skipPenalty[it.id] ?: 0.0) < 0.5 }
+            .map { song ->
+                val strength = base.songStrength[song.id] ?: 0.0
+                var weight = 0.45 + 0.35 * (1 - exp(-strength)) + if (song.id in base.likedIds) 0.15 else 0.0
+                weight *= 1 - (base.skipPenalty[song.id] ?: 0.0)
+                if (shownIds.any { it !in inPlaylist }) weight *= 0.8 + 0.4 * random.nextDouble()
+                QuickPicksRecommender.Seed(song.track(), weight.coerceIn(0.0, 1.0))
+            }
+            .sortedByDescending { it.weight }
+        val artistUse = mutableMapOf<String, Int>()
+        val seeds = seedPool.filter { seed ->
+            if (seed.track.artists.any { (artistUse[it] ?: 0) >= 2 }) false else {
+                seed.track.artists.forEach { artistUse[it] = (artistUse[it] ?: 0) + 1 }
+                true
+            }
+        }.take(8)
+        if (seeds.isEmpty()) return@supervisorScope emptyList()
+
+        val playlistArtists = playlistSongs.flatMap { it.artists }
+            .map { QuickPicksRecommender.artistKey(it.name) }.filter { it.isNotBlank() }
+            .groupingBy { it }.eachCount()
+        val topCount = playlistArtists.values.maxOrNull()?.toDouble() ?: 1.0
+        val affinity = base.artistAffinity.toMutableMap()
+        playlistArtists.forEach { (artist, count) ->
+            affinity[artist] = ((affinity[artist] ?: 0.0) + 0.35 * count / topCount).coerceAtMost(1.0)
+        }
+        val profile = base.copy(artistAffinity = affinity, seeds = seeds, hasTaste = true)
+
+        val permits = Semaphore(3)
+        val neighbours = seeds.map { seed ->
+            async {
+                permits.withPermit {
+                    val songs = fetchWithin(3_500) {
+                        YouTube.relatedOfSong(seed.track.id).getOrNull()?.songs.orEmpty()
+                    }.orEmpty().distinctBy { it.id }.take(60)
+                    seed to songs
+                }
+            }
+        }.awaitAll()
+
+        val candidates = mutableListOf<QuickPicksRecommender.Candidate>()
+        val songsById = linkedMapOf<String, SongItem>()
+        neighbours.forEach { (seed, songs) ->
+            songs.forEachIndexed { index, song ->
+                if (song.id in inPlaylist || song.id in blocked) return@forEachIndexed
+                if (listOf(song).filterExplicit(hideExplicit).filterVideo(hideVideo).isEmpty()) return@forEachIndexed
+                songsById.putIfAbsent(song.id, song)
+                candidates += QuickPicksRecommender.Candidate(song.track(),
+                    related = mapOf(seed.track.id to seed.weight * (0.65 + 0.35 / (1 + index / 10.0))))
+            }
+        }
+        QuickPicksRecommender.rank(candidates, profile, System.currentTimeMillis(), shownIds, limit = limit)
             .mapNotNull { songsById[it.id] }
     }
 

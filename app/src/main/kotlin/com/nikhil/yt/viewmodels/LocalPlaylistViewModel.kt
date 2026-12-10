@@ -35,6 +35,7 @@ import kotlinx.coroutines.Dispatchers
 import com.nikhil.yt.constants.PlaylistSongSortDescendingKey
 import com.nikhil.yt.constants.PlaylistSongSortType
 import com.nikhil.yt.constants.PlaylistSongSortTypeKey
+import com.nikhil.yt.constants.AutomixDislikesKey
 import com.nikhil.yt.constants.HideExplicitKey
 import com.nikhil.yt.constants.HideVideoKey
 import com.nikhil.yt.R
@@ -52,6 +53,7 @@ import com.nikhil.yt.models.PlaylistSuggestion
 import com.nikhil.yt.models.PlaylistSuggestionPage
 import com.nikhil.yt.models.PlaylistSuggestionQuery
 import com.nikhil.yt.utils.PlaylistSuggestionQueryBuilder
+import com.nikhil.yt.utils.QuickPicksRecommendationEngine
 import com.nikhil.yt.utils.SyncUtils
 import com.nikhil.yt.utils.dataStore
 import com.nikhil.yt.utils.reportException
@@ -266,7 +268,25 @@ constructor(
                 currentSuggestionPage = null
                 
                 try {
-                    // Build suggestion queries
+                    // First choice: rank by the music in the playlist and the listener's taste.
+                    val engineItems = runCatching { recommendFromPlaylistTaste(currentSongs) }
+                        .onFailure { reportException(it) }
+                        .getOrDefault(emptyList())
+                    if (engineItems.isNotEmpty()) {
+                        suggestionsCacheTimestamp.value = System.currentTimeMillis()
+                        suggestedSongIds.value = suggestedSongIds.value + engineItems.take(10).map { it.id }
+                        _playlistSuggestions.value = PlaylistSuggestion(
+                            items = engineItems,
+                            continuation = null,
+                            currentQueryIndex = 0,
+                            totalQueries = 1,
+                            query = "",
+                            hasMore = false
+                        )
+                        return@withLock
+                    }
+
+                    // Fallback (no seeds, offline, or nothing found): the old name based search.
                     val queries = PlaylistSuggestionQueryBuilder.buildSuggestionQueries(
                         playlistName = currentPlaylist.playlist.name,
                         playlistSongs = currentSongs
@@ -413,6 +433,21 @@ constructor(
         }
     }
     
+    private suspend fun recommendFromPlaylistTaste(currentSongs: List<PlaylistSong>): List<YTItem> {
+        val prefs = context.dataStore.data.first()
+        val shown = suggestedSongIds.value
+        val ranked = QuickPicksRecommendationEngine(database).recommendForPlaylist(
+            playlistSongs = currentSongs.map { it.song },
+            hideExplicit = prefs[HideExplicitKey] ?: false,
+            hideVideo = prefs[HideVideoKey] ?: false,
+            dislikedIds = prefs[AutomixDislikesKey].orEmpty(),
+            shownIds = shown,
+        )
+        // Refresh shows new songs first; songs seen before only fill the gap if too few are new.
+        val fresh = ranked.filter { it.id !in shown }
+        return if (fresh.size >= 10) fresh else fresh + ranked.filter { it.id in shown }
+    }
+
     private suspend fun loadNextSuggestionPage() {
         val queries = suggestionQueries.value
         val currentIndex = currentSuggestionQueryIndex.value
