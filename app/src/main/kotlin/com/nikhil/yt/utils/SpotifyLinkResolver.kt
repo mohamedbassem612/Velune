@@ -1,9 +1,10 @@
 package com.nikhil.yt.utils
 
 import android.net.Uri
-import java.net.HttpURLConnection
-import java.net.URL
 import java.net.URLEncoder
+import java.util.concurrent.TimeUnit
+import com.nikhil.yt.innertube.net.okhttp
+import okhttp3.Request
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -74,31 +75,48 @@ object SpotifyLinkResolver {
     private fun resolveShortLink(uri: Uri): Uri? {
         val host = uri.host?.lowercase()
         if (host != "spotify.link" && host != "spotify.app.link") return null
+
         return runCatching {
-            val conn = URL(uri.toString()).openConnection() as HttpURLConnection
-            try {
-                conn.instanceFollowRedirects = true
-                conn.connectTimeout = 8000
-                conn.readTimeout = 8000
-                conn.setRequestProperty("User-Agent", UA)
-                conn.inputStream.close()
-                Uri.parse(conn.url.toString())
-            } finally {
-                conn.disconnect()
+            val client = okhttp {
+                followRedirects(true)
+                connectTimeout(8, TimeUnit.SECONDS)
+                readTimeout(8, TimeUnit.SECONDS)
+            }
+
+            val request = Request.Builder()
+                .url(uri.toString())
+                .header("User-Agent", UA)
+                .build()
+
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    null
+                } else {
+                    Uri.parse(response.request.url.toString())
+                }
             }
         }.getOrNull()
     }
 
     private fun fetch(url: String): String? = runCatching {
-        val conn = URL(url).openConnection() as HttpURLConnection
-        try {
-            conn.connectTimeout = 8000
-            conn.readTimeout = 8000
-            conn.setRequestProperty("User-Agent", UA)
-            conn.setRequestProperty("Accept-Language", "en")
-            conn.inputStream.bufferedReader().use { it.readText() }
-        } finally {
-            conn.disconnect()
+        val client = okhttp {
+            followRedirects(true)
+            connectTimeout(8, TimeUnit.SECONDS)
+            readTimeout(8, TimeUnit.SECONDS)
+        }
+
+        val request = Request.Builder()
+            .url(url)
+            .header("User-Agent", UA)
+            .header("Accept-Language", "en")
+            .build()
+
+        client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) {
+                null
+            } else {
+                response.body?.string()
+            }
         }
     }.getOrNull()
 

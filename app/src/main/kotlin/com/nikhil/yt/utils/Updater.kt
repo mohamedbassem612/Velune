@@ -13,7 +13,7 @@ import com.nikhil.yt.constants.GitHubReleasesEtagKey
 import com.nikhil.yt.constants.GitHubReleasesFingerprintKey
 import com.nikhil.yt.constants.GitHubReleasesJsonKey
 import com.nikhil.yt.constants.GitHubReleasesLastCheckedAtKey
-import io.ktor.client.HttpClient
+import com.nikhil.yt.innertube.net.ktor
 import io.ktor.client.request.get
 import io.ktor.client.request.headers
 import io.ktor.client.statement.HttpResponse
@@ -48,7 +48,7 @@ private data class ReleasesNetworkResult(
 )
 
 object Updater {
-    private val client = HttpClient()
+    private val client = ktor {}
     private const val ReleaseCacheCheckIntervalMs: Long = 6 * 60 * 60 * 1000L
     var lastCheckTime = -1L
         private set

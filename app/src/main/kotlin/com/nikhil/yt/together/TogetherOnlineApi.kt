@@ -6,8 +6,7 @@
 
 package com.nikhil.yt.together
 
-import io.ktor.client.HttpClient
-import io.ktor.client.engine.okhttp.OkHttp
+import com.nikhil.yt.innertube.net.ktor
 import io.ktor.client.request.header
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
@@ -72,7 +71,7 @@ class TogetherOnlineApi(
         }
 
     private val client =
-        HttpClient(OkHttp) {
+        ktor {
             engine {
                 config {
                     connectTimeout(15, TimeUnit.SECONDS)

@@ -34,6 +34,7 @@ import com.nikhil.yt.innertube.models.YouTubeClient.Companion.VISIONOS
 import com.nikhil.yt.innertube.models.YouTubeClient.Companion.WEB
 import com.nikhil.yt.innertube.models.YouTubeClient.Companion.WEB_CREATOR
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import com.nikhil.yt.innertube.net.okhttp
 import okhttp3.OkHttpClient
 import timber.log.Timber
 import java.util.Locale
@@ -50,9 +51,9 @@ object YTPlayerUtils {
         streamClientPair?.let { (proxy, client) ->
             if (proxy == current) return client
         }
-        val client = OkHttpClient.Builder()
-            .proxy(current)
-            .build()
+        val client = okhttp {
+            proxy(current)
+        }
         streamClientPair = current to client
         return client
     }

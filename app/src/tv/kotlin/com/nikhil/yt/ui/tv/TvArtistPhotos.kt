@@ -12,7 +12,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.OkHttpClient
+import com.nikhil.yt.innertube.net.okhttp
 import okhttp3.Request
 import org.json.JSONObject
 import java.text.Normalizer
@@ -21,9 +21,9 @@ import java.util.concurrent.TimeUnit
 /** Artist photography only: album artwork is never a backdrop fallback. */
 internal object TvArtistPhotos {
     private val cache = LruCache<String, List<String>>(24)
-    private val client = OkHttpClient.Builder()
-        .callTimeout(12, TimeUnit.SECONDS)
-        .build()
+    private val client = okhttp {
+        callTimeout(12, TimeUnit.SECONDS)
+    }
 
     suspend fun load(artist: MediaMetadata.Artist, onPhotos: (List<String>) -> Unit) = coroutineScope {
         val key = "${artist.id}:${artist.name}"
