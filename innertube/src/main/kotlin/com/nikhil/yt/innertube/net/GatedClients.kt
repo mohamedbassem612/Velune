@@ -3,7 +3,9 @@ package com.nikhil.yt.innertube.net
 import io.ktor.client.HttpClient
 import io.ktor.client.HttpClientConfig
 import io.ktor.client.engine.cio.CIO
+import io.ktor.client.engine.cio.CIOEngineConfig
 import io.ktor.client.engine.okhttp.OkHttp
+import io.ktor.client.engine.okhttp.OkHttpConfig
 import io.ktor.client.plugins.api.createClientPlugin
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
@@ -28,7 +30,7 @@ private class NetworkGateInterceptor : Interceptor {
 }
 
 fun ktor(
-    configure: HttpClientConfig<*>.() -> Unit
+    configure: HttpClientConfig<OkHttpConfig>.() -> Unit
 ): HttpClient {
     return HttpClient(OkHttp) {
         install(NetworkGatePlugin)
@@ -37,7 +39,7 @@ fun ktor(
 }
 
 fun ktorCio(
-    configure: HttpClientConfig<*>.() -> Unit
+    configure: HttpClientConfig<CIOEngineConfig>.() -> Unit
 ): HttpClient {
     return HttpClient(CIO) {
         install(NetworkGatePlugin)
