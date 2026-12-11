@@ -48,7 +48,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import com.nikhil.yt.innertube.net.okhttp
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import timber.log.Timber
 import java.io.File
@@ -80,7 +80,7 @@ constructor(
     )
     private val artworkLock = Mutex()
     private val queued = ConcurrentHashMap.newKeySet<String>()
-    private val httpClient by lazy { okhttp {} }
+    private val httpClient by lazy { OkHttpClient() }
 
     fun enqueue(id: String) {
         queue(id) {

@@ -7,7 +7,8 @@
 package com.nikhil.yt.together
 
 import androidx.compose.runtime.Immutable
-import com.nikhil.yt.innertube.net.ktor
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.plugins.websocket.WebSockets
 import io.ktor.client.plugins.websocket.webSocket
 import io.ktor.client.request.header
@@ -83,7 +84,7 @@ class TogetherClient(
     private val bearerToken: String? = null,
 ) {
     private val client =
-        ktor {
+        HttpClient(OkHttp) {
             engine {
                 config {
                     connectTimeout(15, TimeUnit.SECONDS)

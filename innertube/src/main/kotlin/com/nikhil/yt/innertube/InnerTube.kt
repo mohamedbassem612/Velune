@@ -17,9 +17,9 @@ import com.nikhil.yt.innertube.models.body.*
 import com.nikhil.yt.innertube.models.response.NextResponse
 import com.nikhil.yt.innertube.utils.parseCookieString
 import com.nikhil.yt.innertube.utils.sha1
-import com.nikhil.yt.innertube.net.ktor
 import io.ktor.client.*
 import io.ktor.client.call.body
+import io.ktor.client.engine.okhttp.*
 import io.ktor.client.plugins.*
 import io.ktor.client.plugins.compression.*
 import io.ktor.client.plugins.contentnegotiation.*
@@ -68,7 +68,7 @@ class InnerTube {
 
 
     @OptIn(ExperimentalSerializationApi::class)
-    private fun createClient() = ktor {
+    private fun createClient() = HttpClient(OkHttp) {
         expectSuccess = true
 
         install(ContentNegotiation) {

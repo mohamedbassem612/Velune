@@ -10,8 +10,9 @@ package com.nikhil.yt.lrclib
 
 import com.nikhil.yt.lrclib.models.Track
 import com.nikhil.yt.lrclib.models.bestMatchingFor
-import com.nikhil.yt.innertube.net.ktorCio
+import io.ktor.client.HttpClient
 import io.ktor.client.call.body
+import io.ktor.client.engine.cio.CIO
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.plugins.defaultRequest
 import io.ktor.client.plugins.HttpTimeout
@@ -25,7 +26,7 @@ import kotlin.math.abs
 
 object LrcLib {
     private val client by lazy {
-        ktorCio {
+        HttpClient(CIO) {
             install(ContentNegotiation) {
                 json(
                     Json {
