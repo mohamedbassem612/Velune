@@ -39,6 +39,11 @@ import com.nikhil.yt.utils.rememberPreference
 // Keep these entries in sync with docs/release-notes/v<version>.md.
 // CI checks that the current release notes and this list match exactly.
 private val WhatsNewContent: Map<String, List<String>> = mapOf(
+    "1.4.27" to listOf(
+        "Playlist suggestions are now built only from the songs in the playlist; the playlist name is never used.",
+        "Backup searches are built from the playlist's songs when the song-based picker finds nothing.",
+        "Small cleanup in the suggestion engine."
+    ),
     "1.4.26" to listOf(
         "Playlist suggestions now come from the songs inside the playlist and your listening taste, not the playlist name.",
         "Songs already in the playlist, disliked songs and heavy skips are never suggested.",
