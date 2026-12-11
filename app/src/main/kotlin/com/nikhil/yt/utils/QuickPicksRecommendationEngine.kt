@@ -18,8 +18,6 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
 import java.time.ZoneId
-import kotlin.math.exp
-import kotlin.random.Random
 import javax.inject.Inject
 
 /** Bounded candidate retrieval; a failed chart/seed never discards other sources. */
@@ -88,14 +86,13 @@ class QuickPicksRecommendationEngine @Inject constructor(private val database: M
     }
 
     /**
-     * Suggestions for one playlist ("You might like"). Same ranking policy as Quick picks, but the
-     * seeds are the playlist's own songs, so results match the music in it and not its name:
-     * - seeds: up to 8 playlist songs (max 2 per artist), stronger when the listener plays or likes
-     *   them, weaker when skipped; on refresh the weights get a little random jitter
-     * - candidates: YouTube related songs of every seed; a song related to several seeds scores higher
-     * - taste: the listener's artist affinity (history and likes) plus the artists inside the playlist
-     * - gates: songs already in the playlist, disliked songs (unless liked again) and songs the
-     *   listener skips a lot are never suggested
+     * Suggestions for one playlist ("You might like"). They depend only on the songs inside the
+     * playlist: not on its name and not on the listening history.
+     * - seeds: up to 8 playlist songs (max 2 per artist); on refresh a different random set
+     * - candidates: the YouTube Music radio of every seed (the songs YouTube plays after it) and its
+     *   related songs; a song that several seeds lead to scores higher
+     * - gates: songs already in the playlist, disliked songs (unless liked again) and songs that
+     *   are skipped a lot are never suggested
      */
     suspend fun recommendForPlaylist(
         playlistSongs: List<Song>,
@@ -105,65 +102,62 @@ class QuickPicksRecommendationEngine @Inject constructor(private val database: M
         shownIds: Set<String>,
         limit: Int = 40,
     ): List<SongItem> = supervisorScope {
-        val base = profile()
-        val blocked = dislikedIds - base.likedIds
+        val likedIds = database.likedSongsByRowIdAsc().first().map { it.id }.toSet()
+        val blocked = dislikedIds - likedIds
+        val now = System.currentTimeMillis()
+        val skipPenalty = database.getAllSkips().first().associate { skip ->
+            val recent = now - skip.lastSkippedAt <= 30 * 86_400_000L
+            skip.songId to if (recent) skip.skipCount.toDouble() / (skip.skipCount + 2) else 0.0
+        }
         val inPlaylist = playlistSongs.map { it.id }.toSet()
-        val random = Random.Default
+        val refreshing = shownIds.any { it !in inPlaylist }
 
-        val seedPool = playlistSongs
-            .filter { !it.song.isLocal && it.id !in blocked && (base.skipPenalty[it.id] ?: 0.0) < 0.5 }
-            .map { song ->
-                val strength = base.songStrength[song.id] ?: 0.0
-                var weight = 0.45 + 0.35 * (1 - exp(-strength)) + if (song.id in base.likedIds) 0.15 else 0.0
-                weight *= 1 - (base.skipPenalty[song.id] ?: 0.0)
-                if (shownIds.any { it !in inPlaylist }) weight *= 0.8 + 0.4 * random.nextDouble()
-                QuickPicksRecommender.Seed(song.track(), weight.coerceIn(0.0, 1.0))
-            }
-            .sortedByDescending { it.weight }
+        val usable = playlistSongs.filter { !it.song.isLocal && it.id !in blocked && (skipPenalty[it.id] ?: 0.0) < 0.5 }
+        // Newest additions first on the first load, a random set on every refresh.
+        val ordered = if (refreshing) usable.shuffled() else usable.asReversed()
         val artistUse = mutableMapOf<String, Int>()
-        val seeds = seedPool.filter { seed ->
-            if (seed.track.artists.any { (artistUse[it] ?: 0) >= 2 }) false else {
-                seed.track.artists.forEach { artistUse[it] = (artistUse[it] ?: 0) + 1 }
+        val seeds = ordered.filter { song ->
+            val keys = song.artists.map { QuickPicksRecommender.artistKey(it.name) }.filter { it.isNotBlank() }
+            if (keys.any { (artistUse[it] ?: 0) >= 2 }) false else {
+                keys.forEach { artistUse[it] = (artistUse[it] ?: 0) + 1 }
                 true
             }
         }.take(8)
         if (seeds.isEmpty()) return@supervisorScope emptyList()
 
-        val playlistArtists = playlistSongs.flatMap { it.artists }
-            .map { QuickPicksRecommender.artistKey(it.name) }.filter { it.isNotBlank() }
-            .groupingBy { it }.eachCount()
-        val topCount = playlistArtists.values.maxOrNull()?.toDouble() ?: 1.0
-        val affinity = base.artistAffinity.toMutableMap()
-        playlistArtists.forEach { (artist, count) ->
-            affinity[artist] = ((affinity[artist] ?: 0.0) + 0.35 * count / topCount).coerceAtMost(1.0)
-        }
-        val profile = base.copy(artistAffinity = affinity, seeds = seeds, hasTaste = true)
-
         val permits = Semaphore(3)
         val neighbours = seeds.map { seed ->
             async {
                 permits.withPermit {
-                    val songs = fetchWithin(3_500) {
-                        YouTube.relatedOfSong(seed.track.id).getOrNull()?.songs.orEmpty()
-                    }.orEmpty().distinctBy { it.id }.take(60)
-                    seed to songs
+                    val radio = fetchWithin(4_000) {
+                        YouTube.next(WatchEndpoint(videoId = seed.id)).getOrNull()?.items.orEmpty()
+                    }.orEmpty().filter { it.id != seed.id }.distinctBy { it.id }.take(50)
+                    val related = fetchWithin(3_500) {
+                        YouTube.relatedOfSong(seed.id).getOrNull()?.songs.orEmpty()
+                    }.orEmpty().filter { it.id != seed.id }.distinctBy { it.id }.take(30)
+                    Triple(seed, radio, related)
                 }
             }
         }.awaitAll()
 
-        val candidates = mutableListOf<QuickPicksRecommender.Candidate>()
+        val candidates = mutableListOf<PlaylistSuggestionRanker.Candidate>()
         val songsById = linkedMapOf<String, SongItem>()
-        neighbours.forEach { (seed, songs) ->
-            songs.forEachIndexed { index, song ->
-                if (song.id in inPlaylist || song.id in blocked) return@forEachIndexed
-                if (listOf(song).filterExplicit(hideExplicit).filterVideo(hideVideo).isEmpty()) return@forEachIndexed
-                songsById.putIfAbsent(song.id, song)
-                candidates += QuickPicksRecommender.Candidate(song.track(),
-                    related = mapOf(seed.track.id to seed.weight * (0.65 + 0.35 / (1 + index / 10.0))))
-            }
+        fun add(seed: Song, song: SongItem, strength: Double) {
+            if (song.id in inPlaylist || song.id in blocked) return
+            if (listOf(song).filterExplicit(hideExplicit).filterVideo(hideVideo).isEmpty()) return
+            songsById.putIfAbsent(song.id, song)
+            candidates += PlaylistSuggestionRanker.Candidate(
+                PlaylistSuggestionRanker.Track(song.id, song.title,
+                    song.artists.map { QuickPicksRecommender.artistKey(it.name) }.filter { it.isNotBlank() }.toSet(),
+                    song.album?.id),
+                listOf(PlaylistSuggestionRanker.Vote(seed.id, strength)),
+            )
         }
-        QuickPicksRecommender.rank(candidates, profile, System.currentTimeMillis(), shownIds, limit = limit)
-            .mapNotNull { songsById[it.id] }
+        neighbours.forEach { (seed, radio, related) ->
+            radio.forEachIndexed { index, song -> add(seed, song, 0.55 + 0.45 / (1 + index / 10.0)) }
+            related.forEachIndexed { index, song -> add(seed, song, 0.80 * (0.55 + 0.45 / (1 + index / 10.0))) }
+        }
+        PlaylistSuggestionRanker.rank(candidates, shownIds, skipPenalty, limit).mapNotNull { songsById[it.id] }
     }
 
     suspend fun localFallback(hideExplicit: Boolean): List<Song> {

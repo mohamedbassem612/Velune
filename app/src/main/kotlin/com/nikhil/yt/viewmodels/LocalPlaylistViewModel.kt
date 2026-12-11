@@ -268,7 +268,7 @@ constructor(
                 currentSuggestionPage = null
                 
                 try {
-                    // First choice: rank by the music in the playlist and the listener's taste.
+                    // First choice: songs close to the songs inside the playlist.
                     val engineItems = runCatching { recommendFromPlaylistTaste(currentSongs) }
                         .onFailure { reportException(it) }
                         .getOrDefault(emptyList())
@@ -286,11 +286,8 @@ constructor(
                         return@withLock
                     }
 
-                    // Fallback (no seeds, offline, or nothing found): the old name based search.
-                    val queries = PlaylistSuggestionQueryBuilder.buildSuggestionQueries(
-                        playlistName = currentPlaylist.playlist.name,
-                        playlistSongs = currentSongs
-                    )
+                    // Backup: search by the songs in the playlist (never by its name).
+                    val queries = PlaylistSuggestionQueryBuilder.buildSuggestionQueries(currentSongs)
                     suggestionQueries.value = queries
                     suggestionsCacheTimestamp.value = System.currentTimeMillis()
                     
