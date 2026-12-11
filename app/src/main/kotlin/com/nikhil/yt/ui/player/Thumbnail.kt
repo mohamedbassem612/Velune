@@ -51,6 +51,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -380,17 +381,31 @@ fun Thumbnail(
     val currentItem by remember { derivedStateOf { thumbnailLazyGridState.firstVisibleItemIndex } }
     val itemScrollOffset by remember { derivedStateOf { thumbnailLazyGridState.firstVisibleItemScrollOffset } }
 
-    // Handle swipe to change song
-    LaunchedEffect(itemScrollOffset) {
-        if (!thumbnailLazyGridState.isScrollInProgress || !swipeThumbnail || itemScrollOffset != 0 || currentMediaIndex < 0) return@LaunchedEffect
-
-        if (currentItem > currentMediaIndex && canSkipNext) {
-            playerConnection.player.seekToNext()
-            if (com.nikhil.yt.ui.screens.settings.DiscordPresenceManager.isRunning()) {
-                try { com.nikhil.yt.ui.screens.settings.DiscordPresenceManager.restart() } catch (_: Exception) {}
+    // Swipe the album art left or right to change the song.
+    // The song changes when a finger drag has finished and the art has settled on a neighbour.
+    // (The old check ran only while the scroll was still moving, so it often missed the end.)
+    val userDragged = remember { booleanArrayOf(false) }
+    LaunchedEffect(thumbnailLazyGridState) {
+        thumbnailLazyGridState.interactionSource.interactions.collect { interaction ->
+            if (interaction is androidx.compose.foundation.interaction.DragInteraction.Start) userDragged[0] = true
+        }
+    }
+    LaunchedEffect(swipeThumbnail, currentMediaIndex, canSkipNext, canSkipPrevious) {
+        snapshotFlow { thumbnailLazyGridState.isScrollInProgress }.collect { scrolling ->
+            if (scrolling || !userDragged[0]) return@collect
+            userDragged[0] = false
+            if (!swipeThumbnail || currentMediaIndex < 0) return@collect
+            val info = thumbnailLazyGridState.layoutInfo
+            val settledIndex = info.visibleItemsInfo.minByOrNull {
+                kotlin.math.abs(it.offset.x + it.size.width / 2 - info.viewportSize.width / 2)
+            }?.index ?: thumbnailLazyGridState.firstVisibleItemIndex
+            if (settledIndex > currentMediaIndex && canSkipNext) {
+                playerConnection.player.seekToNext()
+            } else if (settledIndex < currentMediaIndex && canSkipPrevious) {
+                playerConnection.player.seekToPreviousMediaItem()
+            } else {
+                return@collect
             }
-        } else if (currentItem < currentMediaIndex && canSkipPrevious) {
-            playerConnection.player.seekToPreviousMediaItem()
             if (com.nikhil.yt.ui.screens.settings.DiscordPresenceManager.isRunning()) {
                 try { com.nikhil.yt.ui.screens.settings.DiscordPresenceManager.restart() } catch (_: Exception) {}
             }

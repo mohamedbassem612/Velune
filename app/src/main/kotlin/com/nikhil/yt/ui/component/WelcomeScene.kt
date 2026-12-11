@@ -39,6 +39,10 @@ import com.nikhil.yt.utils.rememberPreference
 // Keep these entries in sync with docs/release-notes/v<version>.md.
 // CI checks that the current release notes and this list match exactly.
 private val WhatsNewContent: Map<String, List<String>> = mapOf(
+    "1.4.28" to listOf(
+        "Swipe the album art to change the song: it now takes effect when you let go, instead of only while the art was still moving.",
+        "Swiping works in both directions, and the song that changes is the one the art settles on."
+    ),
     "1.4.27" to listOf(
         "Playlist suggestions are now built only from the songs in the playlist; the playlist name is never used.",
         "Backup searches are built from the playlist's songs when the song-based picker finds nothing.",
