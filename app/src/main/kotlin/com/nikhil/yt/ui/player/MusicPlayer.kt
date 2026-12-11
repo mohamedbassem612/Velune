@@ -79,6 +79,7 @@ fun BottomSheetPlayer(
     val swipeSensitivity by rememberPreference(SwipeSensitivityKey, 0.73f)
     val swipeState = rememberMiniPlayerSwipeState()
     val canSwipe = state.isCollapsed && swipeEnabled && useNewMiniPlayerDesign
+    val artworkSwipeEnabled = swipeEnabled && useNewMiniPlayerDesign
     LaunchedEffect(canSwipe) { if (!canSwipe) swipeState.reset() }
     val menu = LocalMenuState.current
     val pages = LocalBottomSheetPageState.current
@@ -160,7 +161,7 @@ fun BottomSheetPlayer(
                 val viewportBottom = px(maxHeight - queueState.collapsedBound)
                 if (!lyricsVisible && (useNewMiniPlayerDesign || progress > 0f)) {
                     Box(Modifier.fillMaxSize().graphicsLayer {
-                        translationX = if (useNewMiniPlayerDesign) swipeState.offset * (1f - progress) else 0f
+                        translationX = if (useNewMiniPlayerDesign) swipeState.offset else 0f
                         alpha = if (useNewMiniPlayerDesign) 1f else (progress * 4).coerceIn(0f, 1f)
                     }.drawWithContent {
                         clipRect(top = viewportTop * progress,
@@ -169,8 +170,8 @@ fun BottomSheetPlayer(
                     MusicArtwork(metadata?.thumbnailUrl, songId = metadata?.id, modifier =
                         Modifier.absoluteOffset(with(density) { cover.left.toDp() }, with(density) { cover.top.toDp() })
                             .size(with(density) { cover.width.toDp() }, with(density) { cover.height.toDp() })
-                            .miniPlayerSwipe(swipeState, canSwipe, connection::seekToPrevious, connection::seekToNext,
-                                canPrevious, canNext, swipeSensitivity, active = state.isCollapsed)
+                            .miniPlayerSwipe(swipeState, artworkSwipeEnabled, connection::seekToPrevious, connection::seekToNext,
+                                canPrevious, canNext, swipeSensitivity)
                             .then(if (progress == 0f) Modifier.clickable(onClick = state::expandSoft) else Modifier))
                     MusicTrackInfo(metadata?.title.orEmpty(), metadata?.artists?.joinToString { it.name }.orEmpty(),
                         expandedFraction = progress,
