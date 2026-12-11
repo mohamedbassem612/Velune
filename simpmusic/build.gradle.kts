@@ -8,6 +8,7 @@ kotlin {
 }
 
 dependencies {
+    implementation(project(":innertube"))
     implementation(libs.ktor.client.core)
     implementation(libs.ktor.client.cio)
     implementation(libs.ktor.client.content.negotiation)

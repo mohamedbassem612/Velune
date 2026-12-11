@@ -2,8 +2,7 @@ package com.nikhil.yt.together
 
 import com.nikhil.yt.localsync.LibrarySyncStatus
 import com.nikhil.yt.localsync.LocalLibrarySync
-import io.ktor.client.HttpClient
-import io.ktor.client.engine.okhttp.OkHttp
+import com.nikhil.yt.innertube.net.ktor
 import io.ktor.client.request.header
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
@@ -19,7 +18,7 @@ object TogetherLibraryExchange {
         library.status.value = LibrarySyncStatus.Syncing
         val body = library.encode(library.snapshot())
         require(body.toByteArray().size <= LocalLibrarySync.MAX_BODY_BYTES) { "Library is too large for this preview" }
-        HttpClient(OkHttp) {
+        ktor {
             engine { config { connectTimeout(10, TimeUnit.SECONDS); readTimeout(30, TimeUnit.SECONDS); writeTimeout(30, TimeUnit.SECONDS) } }
         }.use { client ->
             val response = client.post("http://${info.host}:${info.port}/library") {

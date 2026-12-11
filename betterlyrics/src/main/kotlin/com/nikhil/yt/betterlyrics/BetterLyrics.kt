@@ -9,8 +9,7 @@
 package com.nikhil.yt.betterlyrics
 
 import com.nikhil.yt.betterlyrics.models.TTMLResponse
-import io.ktor.client.HttpClient
-import io.ktor.client.engine.okhttp.OkHttp
+import com.nikhil.yt.innertube.net.ktor
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.plugins.defaultRequest
 import io.ktor.client.plugins.HttpTimeout
@@ -34,7 +33,7 @@ object BetterLyrics {
     }
     
     private val client by lazy {
-        HttpClient(OkHttp) {
+        ktor {
             install(ContentNegotiation) {
                 json(jsonFormat)
             }

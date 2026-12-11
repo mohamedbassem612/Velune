@@ -13,7 +13,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import com.nikhil.yt.db.entities.Song
-import okhttp3.OkHttpClient
+import com.nikhil.yt.innertube.net.okhttp
 import okhttp3.Request
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -26,7 +26,7 @@ object ListenBrainzManager {
     private var scope: CoroutineScope? = null
     private var job: Job? = null
     private var lifecycleObserver: Any? = null
-    private val httpClient = OkHttpClient()
+    private val httpClient = okhttp {}
 
     private val _lastSubmitTime = MutableStateFlow<Long?>(null)
     val lastSubmitTimeFlow = _lastSubmitTime.asStateFlow()

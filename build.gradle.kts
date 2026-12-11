@@ -25,3 +25,5 @@ subprojects {
         }
     }
 }
+
+apply(from = "$rootDir/gradle/verify-network-gating.gradle.kts")
