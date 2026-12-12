@@ -46,6 +46,9 @@ import com.nikhil.yt.utils.rememberPreference
 // Keep these entries in sync with docs/release-notes/v<version>.md.
 // CI checks that the current release notes and this list match exactly.
 private val WhatsNewContent: Map<String, List<String>> = mapOf(
+    "1.4.37" to listOf(
+        "Stability improvement"
+    ),
     "1.4.36" to listOf(
         "Stability improvement"
     ),
