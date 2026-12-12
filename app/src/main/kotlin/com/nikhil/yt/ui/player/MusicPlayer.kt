@@ -33,6 +33,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
+import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.navigation.NavController
 import com.nikhil.yt.LocalPlayerConnection
@@ -70,12 +71,16 @@ fun BottomSheetPlayer(
     val canNext by connection.canSkipNext.collectAsState()
     val canPrevious by connection.canSkipPrevious.collectAsState()
     val queueWindows by connection.queueWindows.collectAsState()
-    val nextMetadata = queueWindows
-        .getOrNull(connection.player.nextMediaItemIndex)
-        ?.mediaItem?.metadata
-    val previousMetadata = queueWindows
-        .getOrNull(connection.player.previousMediaItemIndex)
-        ?.mediaItem?.metadata
+    val shuffleOn by connection.shuffleModeEnabled.collectAsState()
+    val repeatMode by connection.repeatMode.collectAsState()
+    // Neighbours come from the player's own indices. The old code used them to index queueWindows, which is
+    // in shuffle order, so the carousel showed the wrong neighbour art when shuffle was on.
+    val nextMetadata = remember(queueWindows, metadata?.id, shuffleOn, repeatMode, canNext) {
+        connection.player.mediaMetadataAt(connection.player.nextMediaItemIndex)
+    }
+    val previousMetadata = remember(queueWindows, metadata?.id, shuffleOn, repeatMode, canPrevious) {
+        connection.player.mediaMetadataAt(connection.player.previousMediaItemIndex)
+    }
     val automix by connection.service.automixItems.collectAsState()
     LaunchedEffect(canNext, automix, metadata?.id) {
         if (connection.service.handoverController.selected.value == null && !canNext && automix.isNotEmpty()) {
@@ -250,40 +255,28 @@ fun BottomSheetPlayer(
                                         onCommit = commitArtworkSwipe,
                                     )
                             ) {
-                                previousMetadata?.let { previous ->
-                                    MusicArtwork(
-                                        previous.thumbnailUrl,
-                                        songId = previous.id,
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .graphicsLayer {
-                                                val baseOffset = artworkCarouselState.offsetFor(metadata?.id)
-                                                translationX = baseOffset - size.width
-                                            },
-                                    )
+                                // One layer per song, keyed by id. When the song changes, the layer that was
+                                // "next" becomes "current" without being recreated, so its image does not reload
+                                // (a reload flashed the placeholder and broke the slide from the second swipe on).
+                                val carouselLayers = buildList {
+                                    previousMetadata?.let { add(-1 to it) }
+                                    metadata?.let { add(0 to it) }
+                                    nextMetadata?.let { add(1 to it) }
                                 }
-
-                                MusicArtwork(
-                                    metadata?.thumbnailUrl,
-                                    songId = metadata?.id,
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .graphicsLayer {
-                                            translationX = artworkCarouselState.offsetFor(metadata?.id)
-                                        },
-                                )
-
-                                nextMetadata?.let { next ->
-                                    MusicArtwork(
-                                        next.thumbnailUrl,
-                                        songId = next.id,
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .graphicsLayer {
-                                                val baseOffset = artworkCarouselState.offsetFor(metadata?.id)
-                                                translationX = baseOffset + size.width
-                                            },
-                                    )
+                                carouselLayers.forEach { (relative, song) ->
+                                    key(song.id) {
+                                        MusicArtwork(
+                                            song.thumbnailUrl,
+                                            songId = song.id,
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .graphicsLayer {
+                                                    translationX =
+                                                        artworkCarouselState.offsetFor(metadata?.id) +
+                                                            relative * size.width
+                                                },
+                                        )
+                                    }
                                 }
                             }
                         } else {
@@ -546,3 +539,7 @@ private fun MusicProgress(connection: PlayerConnection, trackId: String) {
         }
     }
 }
+
+private fun Player.mediaMetadataAt(index: Int): MediaMetadata? =
+    if (index == C.INDEX_UNSET || index !in 0 until mediaItemCount) null
+    else runCatching { getMediaItemAt(index).metadata }.getOrNull()
