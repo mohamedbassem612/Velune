@@ -52,6 +52,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -412,22 +413,40 @@ fun Thumbnail(
         }
     }
 
-    // Update position when song changes
-    LaunchedEffect(mediaMetadata, canSkipPrevious, canSkipNext) {
-        val index = maxOf(0, currentMediaIndex)
-        if (index >= 0 && index < mediaItems.size) {
-            try {
-                thumbnailLazyGridState.animateScrollToItem(index)
-            } catch (e: Exception) {
-                thumbnailLazyGridState.scrollToItem(index)
-            }
-        }
-    }
+    // Keep the carousel centred on the current song.
+    // The grid only holds [previous, current, next], so after every song change the window slides and
+    // the current song lands on a different index. LazyGrid re-anchors itself by item key during the next
+    // measure pass. Scrolling to an index before that pass ran (the old behaviour) used the stale
+    // layout, so from the second swipe on the art was dragged back and forth instead of staying put.
+    // Now: wait for the re-measure, and only scroll when the current song is really off-centre
+    // (next/previous button, queue tap), not after a swipe that already landed on it.
+    val currentMediaId = currentMediaItem?.mediaId
+    val carouselPositioned = remember { booleanArrayOf(false) }
+    LaunchedEffect(currentMediaId) {
+        val id = currentMediaId ?: return@LaunchedEffect
+        val targetIndex = mediaItems.indexOfFirst { it.mediaId == id }
+        if (targetIndex < 0) return@LaunchedEffect
 
-    LaunchedEffect(playerConnection.player.currentMediaItemIndex) {
-        val index = mediaItems.indexOf(currentMediaItem)
-        if (index >= 0 && index != currentItem) {
-            thumbnailLazyGridState.scrollToItem(index)
+        if (!carouselPositioned[0]) {
+            carouselPositioned[0] = true
+            thumbnailLazyGridState.scrollToItem(targetIndex)
+            return@LaunchedEffect
+        }
+
+        // Two frames: composition applied, then the grid measured against the new list.
+        withFrameNanos { }
+        withFrameNanos { }
+
+        val centredItem = thumbnailLazyGridState.layoutInfo.visibleItemsInfo
+            .firstOrNull { it.key == id }
+        if (centredItem != null && abs(centredItem.offset.x) <= 2) return@LaunchedEffect
+
+        try {
+            thumbnailLazyGridState.animateScrollToItem(targetIndex)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            thumbnailLazyGridState.scrollToItem(targetIndex)
         }
     }
 
