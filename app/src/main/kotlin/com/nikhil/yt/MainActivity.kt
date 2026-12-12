@@ -168,6 +168,7 @@ import com.nikhil.yt.constants.DynamicThemeKey
 import com.nikhil.yt.constants.MiniPlayerBottomSpacing
 import com.nikhil.yt.constants.MiniPlayerHeight
 import com.nikhil.yt.ui.component.OfflineModeBanner
+import com.nikhil.yt.utils.OfflineModeRuntime
 import com.nikhil.yt.utils.isOnlineNow
 import com.nikhil.yt.utils.onlineFlow
 import com.nikhil.yt.constants.NavigationResizeDurationMillis
@@ -1493,8 +1494,9 @@ class MainActivity : ComponentActivity() {
 
                         val isOnlineNow by remember { this@MainActivity.onlineFlow() }
                             .collectAsState(initial = this@MainActivity.isOnlineNow())
+                        val offlineModeState by OfflineModeRuntime.state.collectAsState()
                         OfflineModeBanner(
-                            isOnline = isOnlineNow,
+                            isOnline = isOnlineNow && !offlineModeState.manualOffline,
                             visible = playerBottomSheetState.isCollapsed || playerBottomSheetState.isDismissed,
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
