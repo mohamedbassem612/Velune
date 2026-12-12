@@ -246,7 +246,7 @@ internal class ArtworkCarouselSwipeState {
                         )
 
                         awaitingSourceId = null
-                        direction = 0
+                        this@ArtworkCarouselSwipeState.direction = 0
                         isSettling = false
                     }
                 }
