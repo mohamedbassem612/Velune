@@ -39,6 +39,13 @@ import com.nikhil.yt.utils.rememberPreference
 // Keep these entries in sync with docs/release-notes/v<version>.md.
 // CI checks that the current release notes and this list match exactly.
 private val WhatsNewContent: Map<String, List<String>> = mapOf(
+    "1.4.31" to listOf(
+        "Swiping the album art in the full player now keeps the cover on the song that is playing: when the song changes, its cover appears straight away instead of the previous song's.",
+        "The previous cover no longer stays at the edge of the screen for a moment after a swipe.",
+        "A swipe that passes the swipe distance now always changes the song, instead of sometimes snapping back with nothing changed.",
+        "The carousel now moves the artwork layers only, so the player no longer redraws itself on every frame of the animation.",
+        "Stability improvement"
+    ),
     "1.4.30" to listOf(
         "Swiping the album art in the full player now slides a real cover carousel: the cover moves with your finger and the next or previous cover comes in from the other edge.",
         "Let go past the swipe distance and the cover you swiped slides off while the new one settles in and the song changes; let go before that and both covers slide back with nothing changed.",
