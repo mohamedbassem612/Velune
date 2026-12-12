@@ -7,7 +7,9 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -150,252 +152,106 @@ internal fun Modifier.miniPlayerSwipe(
 }
 
 /**
- * Full-width, unresisted artwork carousel.
+ * Position-based artwork carousel.
  *
- * direction:
- *   -1 = next song (finger moves left)
- *    1 = previous song (finger moves right)
- *
- * A committed swipe keeps its outgoing translation until the player changes
- * media ID. A timeout returns the artwork to its resting position if no change
- * arrives. A new gesture always cancels and resets any previous handoff.
+ * `position` is measured in songs along the play-order queue (1.0 = one artwork width). A layer for the song at
+ * queue index `i` is drawn at `(i - position) * width`, so the picture depends only on (index, position) and
+ * never on the order in which the player, the metadata flow and this state happen to update. A committed swipe
+ * ends exactly on the next resting position, so when the player reports the new index nothing has to be reset.
  */
 @Stable
-internal class ArtworkCarouselSwipeState {
-    private val translation = Animatable(0f)
-
-    private var animation: Job? = null
-    private var handoffTimeout: Job? = null
+internal class ArtworkCarouselSwipeState(initialIndex: Int) {
+    private val animated = Animatable(initialIndex.coerceAtLeast(0).toFloat())
+    private var dragPosition by mutableFloatStateOf(animated.value)
+    private var dragging by mutableStateOf(false)
+    private var dragOrigin = 0f
     private var widthPx = 0f
+    private var finishJob: Job? = null
+    private var watchdog: Job? = null
 
-    // The media ID that was current when the seek was committed.
-    private var awaitingSourceId: String? = null
+    private val spec = spring<Float>(
+        dampingRatio = Spring.DampingRatioNoBouncy,
+        stiffness = Spring.StiffnessMediumLow,
+    )
 
-    var direction by mutableIntStateOf(0)
-        private set
+    val position: Float
+        get() = if (dragging) dragPosition else animated.value
 
-    // Animatable owns the running state; no manually managed busy flag exists.
-    val isBusy: Boolean
-        get() = translation.isRunning
-
-    /**
-     * Once the current media ID differs from the committed source ID,
-     * draw that media item's layer at offset zero immediately.
-     *
-     * This is read inside graphicsLayer by the caller, not during composition.
-     */
-    fun offsetFor(mediaId: String?): Float {
-        val sourceId = awaitingSourceId
-
-        return if (sourceId != null && mediaId != sourceId) {
-            0f
-        } else {
-            translation.value
-        }
-    }
-
-    /**
-     * Begin a fresh gesture.
-     *
-     * A previous pending handoff is deliberately not allowed to block a new
-     * gesture. Its jobs are cancelled and the Animatable is returned to zero.
-     */
-    fun start(width: Float, scope: CoroutineScope): Boolean {
+    fun start(width: Float): Boolean {
         if (width <= 0f) return false
 
-        cancelPendingWork()
+        finishJob?.cancel()
+        finishJob = null
+        watchdog?.cancel()
+        watchdog = null
 
         widthPx = width
-        direction = 0
-        awaitingSourceId = null
-
-        val job = scope.launch(start = CoroutineStart.LAZY) {
-            try {
-                translation.snapTo(0f)
-            } finally {
-                clearAnimationIfCurrent(coroutineContext[Job])
-            }
-        }
-        animation = job
-        job.start()
-
+        dragOrigin = position
+        dragPosition = dragOrigin
+        dragging = true
         return true
     }
 
-    fun drag(distance: Float, scope: CoroutineScope) {
-        if (widthPx <= 0f) return
+    fun drag(distance: Float, base: Int, canPrevious: Boolean, canNext: Boolean) {
+        if (!dragging || widthPx <= 0f) return
 
-        animation?.cancel()
-
-        val job = scope.launch(start = CoroutineStart.LAZY) {
-            try {
-                direction = when {
-                    distance < 0f -> -1
-                    distance > 0f -> 1
-                    else -> 0
-                }
-
-                translation.snapTo(distance.coerceIn(-widthPx, widthPx))
-            } finally {
-                clearAnimationIfCurrent(coroutineContext[Job])
-            }
-        }
-        animation = job
-        job.start()
+        val low = (base - if (canPrevious) 1 else 0).toFloat()
+        val high = (base + if (canNext) 1 else 0).toFloat()
+        dragPosition = (dragOrigin - distance / widthPx).coerceIn(low, high)
     }
 
+    /**
+     * direction: -1 = next song, 1 = previous song, 0 = settle back.
+     * onCommit must perform the seek and return true if it did.
+     */
     fun finish(
         direction: Int,
         scope: CoroutineScope,
-        onCommitted: (Int) -> String?,
+        base: () -> Int,
+        onCommit: (Int) -> Boolean,
     ) {
-        val committedDirection = direction.coerceIn(-1, 1)
-        val target = committedDirection * widthPx
+        finishJob = scope.launch {
+            animated.snapTo(dragPosition)
+            dragging = false
 
-        // A drag snap may still be running. Cancel it, then always run this
-        // finish animation; never silently drop a commit because Animatable
-        // happens to be busy with the previous drag update.
-        animation?.cancel()
-        handoffTimeout?.cancel()
-        handoffTimeout = null
-        awaitingSourceId = null
+            val dir = direction.coerceIn(-1, 1)
+            animated.animateTo((base() - dir).toFloat(), spec)
 
-        val job = scope.launch(start = CoroutineStart.LAZY) {
-            try {
-                translation.animateTo(
-                    target,
-                    spring(
-                        dampingRatio = Spring.DampingRatioNoBouncy,
-                        stiffness = Spring.StiffnessMediumLow,
-                    ),
-                )
+            if (dir == 0) return@launch
 
-                if (committedDirection == 0) {
-                    this@ArtworkCarouselSwipeState.direction = 0
-                    return@launch
-                }
+            if (!onCommit(dir)) {
+                animated.animateTo(base().toFloat(), spec)
+                return@launch
+            }
 
-                val sourceId = onCommitted(committedDirection)
-
-                // Rejected commit: return to the original artwork.
-                if (sourceId == null) {
-                    translation.animateTo(
-                        0f,
-                        spring(
-                            dampingRatio = Spring.DampingRatioNoBouncy,
-                            stiffness = Spring.StiffnessMediumLow,
-                        ),
-                    )
-                    this@ArtworkCarouselSwipeState.direction = 0
-                    return@launch
-                }
-
-                // Register the handoff immediately after the commit callback.
-                awaitingSourceId = sourceId
-
-                // The handoff is pending, not an animation. The next gesture
-                // can cancel it and start from zero.
-                startHandoffTimeout(sourceId, scope)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } finally {
-                clearAnimationIfCurrent(coroutineContext[Job])
+            // If the player never reports the new song, come back instead of staying half way.
+            watchdog?.cancel()
+            watchdog = scope.launch {
+                delay(1_500)
+                settleTo(base(), animate = true)
             }
         }
-
-        animation = job
-        job.start()
     }
 
-    private fun startHandoffTimeout(
-        sourceId: String,
-        scope: CoroutineScope,
-    ) {
-        handoffTimeout?.cancel()
+    /** Bring the carousel to rest on [index] after the player changed song by any other means. */
+    suspend fun settleTo(index: Int, animate: Boolean) {
+        if (dragging || finishJob?.isActive == true) return
 
-        val job = scope.launch(start = CoroutineStart.LAZY) {
-            try {
-                delay(2_000)
+        val target = index.coerceAtLeast(0).toFloat()
+        val distance = abs(animated.value - target)
+        if (distance < 0.001f) return
 
-                // A newer gesture or a media change may already have resolved
-                // this handoff. Never reset state belonging to a newer gesture.
-                if (awaitingSourceId == sourceId) {
-                    translation.animateTo(
-                        0f,
-                        spring(
-                            dampingRatio = Spring.DampingRatioNoBouncy,
-                            stiffness = Spring.StiffnessMediumLow,
-                        ),
-                    )
-
-                    if (awaitingSourceId == sourceId) {
-                        awaitingSourceId = null
-                        direction = 0
-                    }
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } finally {
-                clearHandoffTimeoutIfCurrent(coroutineContext[Job])
-            }
-        }
-
-        handoffTimeout = job
-        job.start()
-    }
-
-    /**
-     * Resolve the handoff when the player reports a different media ID.
-     */
-    suspend fun onMediaItemChanged(mediaId: String?) {
-        val sourceId = awaitingSourceId ?: return
-        if (mediaId == null || mediaId == sourceId) return
-
-        handoffTimeout?.cancel()
-        handoffTimeout = null
-
-        awaitingSourceId = null
-        direction = 0
-
-        translation.snapTo(0f)
-    }
-
-    /**
-     * Cancel every operation owned by this state and restore its invariant.
-     */
-    suspend fun reset() {
-        cancelPendingWork()
-
-        awaitingSourceId = null
-        direction = 0
-
-        translation.snapTo(0f)
-    }
-
-    private fun cancelPendingWork() {
-        handoffTimeout?.cancel()
-        handoffTimeout = null
-
-        animation?.cancel()
-        animation = null
-    }
-
-    private fun clearAnimationIfCurrent(job: Job?) {
-        if (animation === job) {
-            animation = null
-        }
-    }
-
-    private fun clearHandoffTimeoutIfCurrent(job: Job?) {
-        if (handoffTimeout === job) {
-            handoffTimeout = null
+        if (!animate || distance > 1.01f) {
+            animated.snapTo(target)
+        } else {
+            animated.animateTo(target, spec)
         }
     }
 }
 
 @Composable
-internal fun rememberArtworkCarouselSwipeState() =
-    remember { ArtworkCarouselSwipeState() }
+internal fun rememberArtworkCarouselSwipeState(initialIndex: Int) =
+    remember { ArtworkCarouselSwipeState(initialIndex) }
 
 /**
  * Attach to the expanded artwork container only.
@@ -409,12 +265,14 @@ internal fun Modifier.artworkCarouselSwipe(
     canPrevious: Boolean,
     canNext: Boolean,
     sensitivity: Float,
-    onCommit: (direction: Int) -> String?,
+    restingIndex: Int,
+    onCommit: (direction: Int) -> Boolean,
 ): Modifier {
     val scope = rememberCoroutineScope()
     val commit by rememberUpdatedState(onCommit)
     val previousAvailable by rememberUpdatedState(canPrevious)
     val nextAvailable by rememberUpdatedState(canNext)
+    val resting by rememberUpdatedState(restingIndex)
 
     val threshold = with(LocalDensity.current) {
         (104f - 80f * sensitivity.coerceIn(0f, 1f)).dp.toPx()
@@ -427,29 +285,19 @@ internal fun Modifier.artworkCarouselSwipe(
         detectHorizontalDragGestures(
             onDragStart = {
                 distance = 0f
-                started = enabled && state.start(size.width.toFloat(), scope)
+                started = enabled && state.start(size.width.toFloat())
             },
             onHorizontalDrag = { change, amount ->
                 change.consume()
 
                 if (started) {
                     distance += amount
-
-                    val allowed = when {
-                        distance < 0f -> nextAvailable
-                        distance > 0f -> previousAvailable
-                        else -> false
-                    }
-
-                    state.drag(
-                        distance = if (allowed) distance else 0f,
-                        scope = scope,
-                    )
+                    state.drag(distance, resting, previousAvailable, nextAvailable)
                 }
             },
             onDragCancel = {
                 if (started) {
-                    state.finish(0, scope, commit)
+                    state.finish(0, scope, { resting }, { d -> commit(d) })
                 }
 
                 started = false
@@ -463,7 +311,7 @@ internal fun Modifier.artworkCarouselSwipe(
                         else -> 0
                     }
 
-                    state.finish(direction, scope, commit)
+                    state.finish(direction, scope, { resting }, { d -> commit(d) })
                 }
 
                 started = false

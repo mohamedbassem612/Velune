@@ -42,6 +42,7 @@ import com.nikhil.yt.constants.MiniPlayerHeight
 import com.nikhil.yt.constants.UseNewMiniPlayerDesignKey
 import com.nikhil.yt.constants.SwipeThumbnailKey
 import com.nikhil.yt.constants.SwipeSensitivityKey
+import com.nikhil.yt.extensions.getCurrentQueueIndex
 import com.nikhil.yt.extensions.metadata
 import com.nikhil.yt.extensions.togglePlayPause
 import com.nikhil.yt.extensions.toggleRepeatMode
@@ -81,6 +82,11 @@ fun BottomSheetPlayer(
     val previousMetadata = remember(queueWindows, metadata?.id, shuffleOn, repeatMode, canPrevious) {
         connection.player.mediaMetadataAt(connection.player.previousMediaItemIndex)
     }
+    // Position of the current song in play order, read together with the neighbours so the carousel
+    // never sees an index and a song list that belong to different moments.
+    val queueIndex = remember(queueWindows, metadata?.id, shuffleOn, repeatMode) {
+        connection.player.getCurrentQueueIndex().coerceAtLeast(0)
+    }
     val automix by connection.service.automixItems.collectAsState()
     LaunchedEffect(canNext, automix, metadata?.id) {
         if (connection.service.handoverController.selected.value == null && !canNext && automix.isNotEmpty()) {
@@ -92,25 +98,23 @@ fun BottomSheetPlayer(
     val swipeEnabled by rememberPreference(SwipeThumbnailKey, true)
     val swipeSensitivity by rememberPreference(SwipeSensitivityKey, 0.73f)
     val swipeState = rememberMiniPlayerSwipeState()
-    val artworkCarouselState = rememberArtworkCarouselSwipeState()
+    val artworkCarouselState = rememberArtworkCarouselSwipeState(queueIndex)
     val canSwipe = state.isCollapsed && swipeEnabled && useNewMiniPlayerDesign
     val artworkSwipeEnabled = swipeEnabled && useNewMiniPlayerDesign
     LaunchedEffect(canSwipe) {
         if (!canSwipe) swipeState.reset()
     }
 
-    LaunchedEffect(artworkSwipeEnabled, state.isCollapsed) {
-        if (!artworkSwipeEnabled || state.isCollapsed) {
-            artworkCarouselState.reset()
-        }
+    // Keep the carousel resting on the current song. A swipe already ends on the next resting position, so
+    // this only does work for changes that did not come from a swipe (buttons, queue, mini player).
+    LaunchedEffect(queueIndex, artworkSwipeEnabled, state.isCollapsed) {
+        artworkCarouselState.settleTo(
+            queueIndex,
+            animate = artworkSwipeEnabled && !state.isCollapsed,
+        )
     }
 
-    // The carousel hands off only when the actual player metadata changes.
-    LaunchedEffect(metadata?.id) {
-        artworkCarouselState.onMediaItemChanged(metadata?.id)
-    }
-
-    val commitArtworkSwipe: (Int) -> String? = { direction ->
+    val commitArtworkSwipe: (Int) -> Boolean = { direction ->
         val current = metadata
         val target = if (direction < 0) nextMetadata else previousMetadata
         val allowed = if (direction < 0) canNext else canPrevious
@@ -123,17 +127,15 @@ fun BottomSheetPlayer(
             !allowed ||
             target.id == current.id
         ) {
-            null
+            false
         } else {
-            val sourceId = current.id
-
             if (direction < 0) {
                 connection.seekToNext()
             } else {
                 connection.seekToPrevious()
             }
 
-            sourceId
+            true
         }
     }
 
@@ -252,6 +254,7 @@ fun BottomSheetPlayer(
                                         canPrevious = canPrevious && previousMetadata != null,
                                         canNext = canNext && nextMetadata != null,
                                         sensitivity = swipeSensitivity,
+                                        restingIndex = queueIndex,
                                         onCommit = commitArtworkSwipe,
                                     )
                             ) {
@@ -259,11 +262,11 @@ fun BottomSheetPlayer(
                                 // "next" becomes "current" without being recreated, so its image does not reload
                                 // (a reload flashed the placeholder and broke the slide from the second swipe on).
                                 val carouselLayers = buildList {
-                                    previousMetadata?.let { add(-1 to it) }
-                                    metadata?.let { add(0 to it) }
-                                    nextMetadata?.let { add(1 to it) }
+                                    previousMetadata?.let { add((queueIndex - 1) to it) }
+                                    metadata?.let { add(queueIndex to it) }
+                                    nextMetadata?.let { add((queueIndex + 1) to it) }
                                 }
-                                carouselLayers.forEach { (relative, song) ->
+                                carouselLayers.forEach { (layerIndex, song) ->
                                     key(song.id) {
                                         MusicArtwork(
                                             song.thumbnailUrl,
@@ -272,8 +275,7 @@ fun BottomSheetPlayer(
                                                 .fillMaxSize()
                                                 .graphicsLayer {
                                                     translationX =
-                                                        artworkCarouselState.offsetFor(metadata?.id) +
-                                                            relative * size.width
+                                                        (layerIndex - artworkCarouselState.position) * size.width
                                                 },
                                         )
                                     }
