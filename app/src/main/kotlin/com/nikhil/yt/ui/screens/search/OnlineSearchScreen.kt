@@ -147,6 +147,15 @@ fun OnlineSearchScreen(
             .fillMaxSize()
             .background(if (pureBlack) Color.Black else MaterialTheme.colorScheme.background)
     ) {
+        if (!online && term.isNotBlank()) {
+            item(key = "offline_library_notice") {
+                Text(
+                    "Offline mode: showing downloaded and cached items from your library",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
+                )
+            }
+        }
         if (libraryItems.isNotEmpty()) {
             item(key = "library_header") { SearchSectionTitle(stringResource(R.string.music_my_library)) }
             items(libraryItems, key = { "library_${it::class.simpleName}_${it.id}" }) { item ->

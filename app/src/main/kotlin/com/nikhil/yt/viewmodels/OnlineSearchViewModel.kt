@@ -24,7 +24,7 @@ import com.nikhil.yt.innertube.pages.SearchSummaryPage
 import com.nikhil.yt.constants.HideExplicitKey
 import com.nikhil.yt.constants.HideVideoKey
 import com.nikhil.yt.models.ItemsPage
-import com.nikhil.yt.utils.ArtworkConnectivity
+import com.nikhil.yt.utils.OfflineModeRuntime
 import com.nikhil.yt.utils.dataStore
 import com.nikhil.yt.utils.get
 import com.nikhil.yt.utils.reportException
@@ -34,8 +34,12 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -47,7 +51,10 @@ constructor(
     savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
     val query = checkNotNull(savedStateHandle.get<String>("query"))
-    val online = ArtworkConnectivity.online(context)
+    val online = OfflineModeRuntime.state
+        .map { !it.isOffline }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(), !OfflineModeRuntime.state.value.isOffline)
     val filter = MutableStateFlow<YouTube.SearchFilter?>(null)
     var summaryPage by mutableStateOf<SearchSummaryPage?>(null)
         private set

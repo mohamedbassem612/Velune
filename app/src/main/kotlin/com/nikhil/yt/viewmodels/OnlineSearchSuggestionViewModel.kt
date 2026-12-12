@@ -9,7 +9,7 @@ import com.nikhil.yt.innertube.YouTube
 import com.nikhil.yt.innertube.models.YTItem
 import com.nikhil.yt.innertube.models.filterExplicit
 import com.nikhil.yt.innertube.models.filterVideo
-import com.nikhil.yt.utils.ArtworkConnectivity
+import com.nikhil.yt.utils.OfflineModeRuntime
 import com.nikhil.yt.utils.dataStore
 import com.nikhil.yt.utils.get
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -19,8 +19,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import javax.inject.Inject
 
@@ -30,7 +32,10 @@ class OnlineSearchSuggestionViewModel @Inject constructor(
     @ApplicationContext context: Context,
 ) : ViewModel() {
     val query = MutableStateFlow("")
-    val online = ArtworkConnectivity.online(context)
+    val online = OfflineModeRuntime.state
+        .map { !it.isOffline }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(), !OfflineModeRuntime.state.value.isOffline)
 
     val viewState = combine(query, online, ::Pair).flatMapLatest { (term, connected) ->
         flow {

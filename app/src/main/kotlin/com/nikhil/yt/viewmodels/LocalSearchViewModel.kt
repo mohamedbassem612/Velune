@@ -13,7 +13,7 @@ import androidx.media3.datasource.cache.Cache
 import com.nikhil.yt.di.DownloadCache
 import com.nikhil.yt.di.PlayerCache
 import com.nikhil.yt.playback.Mp3Library
-import com.nikhil.yt.utils.ArtworkConnectivity
+import com.nikhil.yt.utils.OfflineModeRuntime
 import dagger.hilt.android.qualifiers.ApplicationContext
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -32,6 +32,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -51,7 +52,9 @@ constructor(
     private data class Request(val query: String, val filter: LocalFilter, val preview: Boolean)
 
     private val request = MutableStateFlow(Request("", LocalFilter.ALL, preview = false))
-    private val online = ArtworkConnectivity.online(context)
+    private val online = OfflineModeRuntime.state
+        .map { !it.isOffline }
+        .distinctUntilChanged()
 
     fun search(query: String, filter: LocalFilter, preview: Boolean = false) {
         request.value = Request(query, filter, preview)
