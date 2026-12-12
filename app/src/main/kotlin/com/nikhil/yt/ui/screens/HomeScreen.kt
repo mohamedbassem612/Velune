@@ -306,18 +306,20 @@ fun HomeScreen(
                 }
             }
 
-            AccountPlaylistsContainer(
-                viewModel = viewModel,
-                accountName = accountName,
-                accountImageUrl = url,
-                mediaMetadata = mediaMetadata,
-                isPlaying = isPlaying,
-                navController = navController,
-                playerConnection = playerConnection,
-                menuState = menuState,
-                haptic = haptic,
-                scope = scope
-            )
+            if (isOnline) {
+                AccountPlaylistsContainer(
+                    viewModel = viewModel,
+                    accountName = accountName,
+                    accountImageUrl = url,
+                    mediaMetadata = mediaMetadata,
+                    isPlaying = isPlaying,
+                    navController = navController,
+                    playerConnection = playerConnection,
+                    menuState = menuState,
+                    haptic = haptic,
+                    scope = scope
+                )
+            }
 
             forgottenFavorites?.takeIf { it.isNotEmpty() }?.let { favorites ->
                 item {
@@ -343,16 +345,18 @@ fun HomeScreen(
                 }
             }
 
-            SimilarRecommendationsContainer(
-                viewModel = viewModel,
-                mediaMetadata = mediaMetadata,
-                isPlaying = isPlaying,
-                navController = navController,
-                playerConnection = playerConnection,
-                menuState = menuState,
-                haptic = haptic,
-                scope = scope
-            )
+            if (isOnline) {
+                SimilarRecommendationsContainer(
+                    viewModel = viewModel,
+                    mediaMetadata = mediaMetadata,
+                    isPlaying = isPlaying,
+                    navController = navController,
+                    playerConnection = playerConnection,
+                    menuState = menuState,
+                    haptic = haptic,
+                    scope = scope
+                )
+            }
             }
 
             homePage?.sections?.forEach { section ->

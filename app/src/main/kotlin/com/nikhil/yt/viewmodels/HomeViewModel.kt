@@ -54,9 +54,8 @@ import androidx.media3.datasource.cache.Cache
 import com.nikhil.yt.di.DownloadCache
 import com.nikhil.yt.di.PlayerCache
 import com.nikhil.yt.extensions.filterExplicit as filterExplicitSongs
-import com.nikhil.yt.utils.isOnlineNow
 import com.nikhil.yt.playback.CacheAvailability
-import com.nikhil.yt.utils.onlineFlow
+import com.nikhil.yt.utils.OfflineModeRuntime
 import javax.inject.Inject
 
 @HiltViewModel
@@ -73,8 +72,8 @@ class HomeViewModel @Inject constructor(
 ) : ViewModel() {
     // Same seed for the whole offline session, so the Quick picks do not reshuffle on every refresh.
     @Volatile private var offlineSeed = System.nanoTime()
-    // False while the phone has no working internet. The Home then shows offline mode.
-    val isOnline = MutableStateFlow(context.isOnlineNow())
+    // Follows the same effective offline state used by NetworkGate, including the manual switch.
+    val isOnline = MutableStateFlow(!OfflineModeRuntime.state.value.isOffline)
 
     val isRefreshing = MutableStateFlow(false)
     val isLoading = MutableStateFlow(false)
@@ -280,7 +279,8 @@ class HomeViewModel @Inject constructor(
 
     private fun watchConnectivity() {
         viewModelScope.launch(Dispatchers.IO) {
-            context.onlineFlow().collect { online ->
+            OfflineModeRuntime.state.collect { networkState ->
+                val online = !networkState.isOffline
                 if (isOnline.value == online) return@collect
                 isOnline.value = online
                 if (!online) offlineSeed = System.nanoTime()
@@ -477,7 +477,7 @@ class HomeViewModel @Inject constructor(
 
     private val _isLoadingMore = MutableStateFlow(false)
     fun loadMoreYouTubeItems(continuation: String?) {
-        if (continuation == null || _isLoadingMore.value) return
+        if (!isOnline.value || continuation == null || _isLoadingMore.value) return
         val hideExplicit = context.dataStore.get(HideExplicitKey, false)
         val hideVideo = context.dataStore.get(HideVideoKey, false)
 
@@ -499,6 +499,7 @@ class HomeViewModel @Inject constructor(
     }
 
     fun toggleChip(chip: HomePage.Chip?) {
+        if (chip != null && !isOnline.value) return
         if (chip == null || (chip == selectedChip.value && previousHomePage.value != null)) {
             homePage.value = previousHomePage.value
             previousHomePage.value = null
