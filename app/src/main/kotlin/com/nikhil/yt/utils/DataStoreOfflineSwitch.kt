@@ -68,6 +68,8 @@ object OfflineModeRuntime {
     @Volatile
     private var offlineSwitch: DataStoreOfflineSwitch? = null
 
+    val state get() = checkNotNull(offlineSwitch).state
+
     fun install(context: Context) {
         if (offlineSwitch != null) return
         synchronized(this) {

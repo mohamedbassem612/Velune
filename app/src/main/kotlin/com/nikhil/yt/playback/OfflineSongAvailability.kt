@@ -1,12 +1,10 @@
 package com.nikhil.yt.playback
 
-import android.content.Context
 import androidx.media3.datasource.cache.Cache
 import com.nikhil.yt.db.MusicDatabase
 import com.nikhil.yt.di.DownloadCache
 import com.nikhil.yt.di.PlayerCache
-import com.nikhil.yt.utils.onlineFlow
-import dagger.hilt.android.qualifiers.ApplicationContext
+import com.nikhil.yt.utils.OfflineModeRuntime
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
@@ -35,7 +33,6 @@ data class OfflineSongState(
 @OptIn(ExperimentalCoroutinesApi::class)
 @Singleton
 class OfflineSongAvailability @Inject constructor(
-    @ApplicationContext context: Context,
     private val database: MusicDatabase,
     @PlayerCache private val playerCache: Cache,
     @DownloadCache private val downloadCache: Cache,
@@ -45,8 +42,8 @@ class OfflineSongAvailability @Inject constructor(
 
     // No storage scans online or while the UI is stopped. Polling also catches cache eviction,
     // conversion to MP3 and files removed outside the app, without a listener per song row.
-    val state = context.onlineFlow().flatMapLatest { online ->
-        if (online) flowOf(OfflineSongState()) else flow {
+    val state = OfflineModeRuntime.state.flatMapLatest { networkState ->
+        if (!networkState.isOffline) flowOf(OfflineSongState()) else flow {
             while (currentCoroutineContext().isActive) {
                 try {
                     emit(OfflineSongState(isOffline = true, playableIds = findPlayableIds()))
