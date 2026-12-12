@@ -55,6 +55,7 @@ constructor(
     private val online = OfflineModeRuntime.state
         .map { !it.isOffline }
         .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(), !OfflineModeRuntime.state.value.isOffline)
 
     fun search(query: String, filter: LocalFilter, preview: Boolean = false) {
         request.value = Request(query, filter, preview)
