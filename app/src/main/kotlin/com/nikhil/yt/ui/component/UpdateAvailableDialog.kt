@@ -46,6 +46,18 @@ fun UpdateAvailableDialog(
     var readyFile by remember(release.apkUrl) {
         mutableStateOf(release.apkUrl?.let { ApkInstaller.downloaded(context, it) })
     }
+
+    LaunchedEffect(release.deltaManifestUrl, release.apkUrl) {
+        val deltaFile = DeltaUpdater.completed(
+            context = context,
+            manifestUrl = release.deltaManifestUrl,
+            expectedDevice = BuildConfig.FLAVOR_device,
+        )
+
+        if (deltaFile != null) {
+            readyFile = deltaFile
+        }
+    }
     var patchSize by remember(release.tagName) { mutableStateOf<Long?>(null) }
     LaunchedEffect(release.deltaManifestUrl) {
         patchSize = DeltaUpdater.peekPatchSize(context, release.deltaManifestUrl)

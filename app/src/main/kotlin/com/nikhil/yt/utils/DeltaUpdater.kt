@@ -485,6 +485,78 @@ object DeltaUpdater {
             }
         }
 
+    /**
+     * Finds a previously rebuilt delta APK and verifies it again before reuse.
+     */
+    suspend fun completed(
+        context: Context,
+        manifestUrl: String?,
+        expectedDevice: String
+    ): File? = withContext(Dispatchers.IO) {
+        if (manifestUrl.isNullOrBlank()) return@withContext null
+
+        val key = MessageDigest.getInstance("SHA-256")
+            .digest(manifestUrl.toByteArray())
+            .joinToString("") { "%02x".format(Locale.ROOT, it) }
+
+        val directory = File(context.filesDir, "updates")
+        val manifestFile = File(directory, "delta-$key.json")
+        val apkFile = File(directory, "delta-$key.apk")
+
+        if (!manifestFile.isFile || !apkFile.isFile) {
+            return@withContext null
+        }
+
+        try {
+            val manifest = UpdateManifest.parse(
+                manifestFile.readText(Charsets.UTF_8)
+            )
+
+            require(manifest.device.equals(expectedDevice, ignoreCase = true))
+            require(manifest.packageName == context.packageName)
+            require(installedVersionCode(context) == manifest.baseVersionCode)
+
+            val installedApk = File(context.applicationInfo.sourceDir)
+            require(installedApk.isFile && installedApk.length() > 0L)
+            require(sha256(installedApk).equals(manifest.baseSha256, true))
+
+            require(apkFile.length() == manifest.apkSizeBytes)
+            require(sha256(apkFile).equals(manifest.targetApkSha256, true))
+
+            ApkInstaller.validateUpdate(context, apkFile)
+
+            val archive = context.packageManager.getPackageArchiveInfo(
+                apkFile.absolutePath,
+                0
+            ) ?: throw InvalidUpdatePackageException()
+
+            val archiveVersion = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                archive.longVersionCode
+            } else {
+                archive.versionCode.toLong()
+            }
+
+            require(archiveVersion == manifest.targetVersionCode)
+
+            val certificateHash =
+                ApkInstaller.signingCertificateSha256(context, apkFile)
+
+            require(
+                certificateHash.equals(
+                    manifest.signingCertificateSha256,
+                    ignoreCase = true
+                )
+            )
+
+            apkFile
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            apkFile.delete()
+            null
+        }
+    }
+
     suspend fun tryUpdate(
         context: Context,
         manifestUrl: String?,
@@ -492,11 +564,15 @@ object DeltaUpdater {
         onProgress: (Int) -> Unit
     ): DeltaResult? = withContext(Dispatchers.IO) {
         if (manifestUrl.isNullOrBlank()) return@withContext null
+
+        val key = MessageDigest.getInstance("SHA-256")
+            .digest(manifestUrl.toByteArray())
+            .joinToString("") { "%02x".format(Locale.ROOT, it) }
+
         val directory = File(context.filesDir, "updates")
-        val suffix = System.currentTimeMillis().toString()
-        val manifestFile = File(directory, "delta-$suffix.json")
-        val patchFile = File(directory, "delta-$suffix.vld")
-        val rebuiltApk = File(directory, "delta-$suffix.apk")
+        val manifestFile = File(directory, "delta-$key.json")
+        val patchFile = File(directory, "delta-$key.vld")
+        val rebuiltApk = File(directory, "delta-$key.apk")
 
         try {
             require(manifestUrl.startsWith("https://", ignoreCase = true)) {
@@ -507,17 +583,32 @@ object DeltaUpdater {
                 throw IOException("Cannot create update directory")
             }
 
+            // Reuse a previously completed and independently verified APK.
+            completed(context, manifestUrl, expectedDevice)?.let { apk ->
+                val manifest = UpdateManifest.parse(
+                    manifestFile.readText(Charsets.UTF_8)
+                )
+                return@withContext DeltaResult(
+                    apk = apk,
+                    targetVersionCode = manifest.targetVersionCode
+                )
+            }
+
             log("Starting delta update")
 
-            download(
-                url = manifestUrl,
-                destination = manifestFile,
-                maximumBytes = MAX_MANIFEST_SIZE,
-                onProgress = { }
-            )
+            // Reuse the manifest across attempts.
+            if (!manifestFile.isFile) {
+                download(
+                    url = manifestUrl,
+                    destination = manifestFile,
+                    maximumBytes = MAX_MANIFEST_SIZE,
+                    onProgress = { }
+                )
+            }
 
-            val manifestText = manifestFile.readText(Charsets.UTF_8)
-            val manifest = UpdateManifest.parse(manifestText)
+            val manifest = UpdateManifest.parse(
+                manifestFile.readText(Charsets.UTF_8)
+            )
 
             require(manifest.device.equals(expectedDevice, ignoreCase = true)) {
                 "Manifest device mismatch"
@@ -543,21 +634,30 @@ object DeltaUpdater {
 
             log("Base APK verified")
 
-            reportProgress(onProgress, 5)
+            // Reuse the patch only if its size and hash still match.
+            val patchValid = patchFile.isFile &&
+                patchFile.length() == manifest.patchSizeBytes &&
+                sha256(patchFile).equals(manifest.patchSha256, true)
 
-            download(
-                url = manifest.patchUrl,
-                destination = patchFile,
-                maximumBytes = MAX_PATCH_SIZE,
-                onProgress = { progress ->
-                    if (progress >= 0) {
-                        reportProgress(
-                            onProgress,
-                            5 + (progress * 35 / 100)
-                        )
+            if (!patchValid) {
+                patchFile.delete()
+
+                reportProgress(onProgress, 5)
+
+                download(
+                    url = manifest.patchUrl,
+                    destination = patchFile,
+                    maximumBytes = MAX_PATCH_SIZE,
+                    onProgress = { progress ->
+                        if (progress >= 0) {
+                            reportProgress(
+                                onProgress,
+                                5 + (progress * 35 / 100)
+                            )
+                        }
                     }
-                }
-            )
+                )
+            }
 
             require(patchFile.length() == manifest.patchSizeBytes) {
                 "Patch size does not match manifest"
@@ -569,6 +669,10 @@ object DeltaUpdater {
             }
 
             log("Patch SHA-256 verified")
+
+            // Never append to or reuse an incomplete rebuilt APK.
+            rebuiltApk.delete()
+
             reportProgress(onProgress, 45)
 
             applyVld1(
@@ -602,6 +706,11 @@ object DeltaUpdater {
             }
 
             log("Package, version and signing certificate verified")
+
+            // The manifest is retained so the APK can be verified after restart.
+            // The patch is no longer needed once rebuilding succeeds.
+            patchFile.delete()
+
             reportProgress(onProgress, 100)
 
             DeltaResult(
@@ -609,9 +718,11 @@ object DeltaUpdater {
                 targetVersionCode = manifest.targetVersionCode
             )
         } catch (cancelled: CancellationException) {
+            // A cancelled attempt must not leave a partially rebuilt APK.
             manifestFile.delete()
             patchFile.delete()
             rebuiltApk.delete()
+
             log("Delta update cancelled")
             throw cancelled
         } catch (error: Exception) {
@@ -624,10 +735,8 @@ object DeltaUpdater {
                     (error.message ?: error.javaClass.simpleName),
                 error
             )
+
             null
-        } finally {
-            manifestFile.delete()
-            patchFile.delete()
         }
     }
 }
