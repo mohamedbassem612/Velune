@@ -86,37 +86,14 @@ object ApkInstaller {
     suspend fun cleanupInstalledUpdates(context: Context) = withContext(Dispatchers.IO) {
         val manager = context.packageManager
         val installed = manager.getPackageInfo(context.packageName, 0)
-        val updateDirectory = directory(context)
-
-        val pending = updateDirectory.listFiles()
-            ?.filter { it.extension == "apk" }
-            ?.mapNotNull { file ->
-                val archive = runCatching {
-                    manager.getPackageArchiveInfo(file.absolutePath, 0)
-                }.getOrNull() ?: return@mapNotNull null
-
-                if (archive.packageName != installed.packageName) {
-                    return@mapNotNull null
+        directory(context).listFiles()?.filter { it.extension == "apk" }?.forEach { file ->
+            // Keep valid pending updates when installation was dismissed or failed.
+            val archive = runCatching { manager.getPackageArchiveInfo(file.absolutePath, 0) }.getOrNull()
+            if (archive == null || archive.packageName != installed.packageName || version(archive) <= version(installed)) {
+                if (file.delete()) {
+                    File(file.path.removeSuffix(".apk") + ".part").delete()
+                    File(file.path.removeSuffix(".apk") + ".validator").delete()
                 }
-
-                val targetVersion = version(archive)
-                if (targetVersion <= version(installed)) {
-                    return@mapNotNull null
-                }
-
-                file to targetVersion
-            }
-            ?.maxByOrNull { it.second }
-            ?.first
-
-        val pendingPrefix = pending?.name?.removeSuffix(".apk")
-
-        updateDirectory.listFiles()?.forEach { file ->
-            val belongsToPending = pendingPrefix != null &&
-                file.nameWithoutExtension == pendingPrefix
-
-            if (!belongsToPending) {
-                file.delete()
             }
         }
     }
