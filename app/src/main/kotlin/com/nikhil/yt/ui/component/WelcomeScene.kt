@@ -46,6 +46,9 @@ import com.nikhil.yt.utils.rememberPreference
 // Keep these entries in sync with docs/release-notes/v<version>.md.
 // CI checks that the current release notes and this list match exactly.
 private val WhatsNewContent: Map<String, List<String>> = mapOf(
+    "1.4.32" to listOf(
+        "Stability improvement"
+    ),
     "1.4.31" to listOf(
         "Swiping the album art in the full player now keeps the cover on the song that is playing: when the song changes, its cover appears straight away instead of the previous song's.",
         "The previous cover no longer stays at the edge of the screen for a moment after a swipe.",
