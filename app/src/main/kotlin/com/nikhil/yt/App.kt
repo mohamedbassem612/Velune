@@ -46,8 +46,7 @@ import com.nikhil.yt.utils.PreferenceStore
 import com.nikhil.yt.utils.get
 import com.nikhil.yt.utils.reportException
 import com.nikhil.yt.innertube.YouTube
-import com.nikhil.yt.innertube.net.NetworkGate
-import com.nikhil.yt.innertube.net.NetworkState
+import com.nikhil.yt.utils.OfflineModeRuntime
 import com.nikhil.yt.innertube.models.YouTubeLocale
 import com.nikhil.yt.kugou.KuGou
 import com.nikhil.yt.lastfm.LastFM
@@ -108,12 +107,7 @@ class App : Application(), SingletonImageLoader.Factory {
     override fun onCreate() {
         super.onCreate()
 
-        NetworkGate.install {
-            NetworkState(
-                manualOffline = false,
-                deviceOnline = applicationContext.isOnlineNow()
-            )
-        }
+        OfflineModeRuntime.install(this)
 
         instance = this
         if (currentProcessName()?.endsWith(":crash") == true) {

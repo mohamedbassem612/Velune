@@ -92,6 +92,7 @@ val ScrobbleDelaySecondsKey = intPreferencesKey("scrobbleDelaySeconds")
 val AudioQualityKey = stringPreferencesKey("audioQuality")
 
 val NetworkMeteredKey = booleanPreferencesKey("networkMetered")
+val OfflineModeKey = booleanPreferencesKey("offlineMode")
 
 enum class AudioQuality {
     AUTO,

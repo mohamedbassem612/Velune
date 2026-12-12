@@ -40,6 +40,8 @@ import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
 import com.nikhil.yt.LocalPlayerAwareWindowInsets
 import com.nikhil.yt.R
+import com.nikhil.yt.BuildConfig
+import com.nikhil.yt.constants.OfflineModeKey
 import com.nikhil.yt.constants.ArtistSeparatorsKey
 import com.nikhil.yt.constants.AudioNormalizationKey
 import com.nikhil.yt.constants.AudioOffload
@@ -92,6 +94,10 @@ fun PlayerSettings(
     val (networkMetered, onNetworkMeteredChange) = rememberPreference(
         NetworkMeteredKey,
         defaultValue = true
+    )
+    val (offlineMode, onOfflineModeChange) = rememberPreference(
+        OfflineModeKey,
+        defaultValue = false
     )
     val (persistentQueue, onPersistentQueueChange) = rememberPreference(
         PersistentQueueKey,
@@ -284,6 +290,15 @@ fun PlayerSettings(
             checked = networkMetered,
             onCheckedChange = onNetworkMeteredChange
         )
+        if (BuildConfig.DEBUG) {
+            SwitchPreference(
+                title = { Text("Offline mode") },
+                description = "Nothing is downloaded from the internet while this is on. Downloaded or cached songs keep playing.",
+                icon = { Icon(painterResource(R.drawable.android_cell), null) },
+                checked = offlineMode,
+                onCheckedChange = onOfflineModeChange
+            )
+        }
 
         SliderPreference(
             title = { Text(stringResource(R.string.history_duration)) },

@@ -18,7 +18,8 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.ComponentName
-import com.nikhil.yt.utils.isOnlineNow
+import com.nikhil.yt.innertube.net.OfflineBlockedException
+import com.nikhil.yt.innertube.net.NetworkGate
 import com.nikhil.yt.utils.onlineFlow
 import android.content.Context
 import android.content.Intent
@@ -1454,7 +1455,7 @@ class MusicService :
         }
         // A phone serving TV autoplay may not have received that queue item yet.
         // The audio resolver already has its metadata; do not leave an invisible cache entry.
-        val details = playbackData?.videoDetails ?: if (allowNetwork && isOnlineNow() &&
+        val details = playbackData?.videoDetails ?: if (allowNetwork && !NetworkGate.isOffline() &&
             ((song?.song?.duration ?: -1) <= 0 && (queueMetadata?.duration ?: -1) <= 0)
         ) {
             YTPlayerUtils.playerResponseForMetadata(mediaId).getOrNull()?.videoDetails
@@ -1478,7 +1479,7 @@ class MusicService :
             if (current == null) insert(mediaMetadata.copy(duration = duration))
             else if (current.song.duration <= 0 && duration > 0) update(current.song.copy(duration = duration))
         }
-        if (includeRelated && allowNetwork && isOnlineNow() && !database.hasRelatedSongs(mediaId)) {
+        if (includeRelated && allowNetwork && !NetworkGate.isOffline() && !database.hasRelatedSongs(mediaId)) {
             val relatedEndpoint =
                 YouTube.next(WatchEndpoint(videoId = mediaId)).getOrNull()?.relatedEndpoint
                     ?: return
@@ -1616,13 +1617,13 @@ class MusicService :
         val revision = queueRevision
         offlineQueueJob?.cancel()
         offlineQueueJob = scope.launch(SilentHandler) {
-            while (queueRevision == revision && !isOnlineNow() && canFilterOfflineQueue()) {
+            while (queueRevision == revision && NetworkGate.isOffline() && canFilterOfflineQueue()) {
                 val items = player.mediaItems.toList()
                 if (items.isEmpty()) return@launch
                 val playableIds = withContext(Dispatchers.IO) {
                     items.map { it.mediaId }.distinct().filter { offlinePlayable(it) }.toSet()
                 }
-                if (queueRevision != revision || isOnlineNow() || !canFilterOfflineQueue()) return@launch
+                if (queueRevision != revision || !NetworkGate.isOffline() || !canFilterOfflineQueue()) return@launch
                 if (items != player.mediaItems) continue
 
                 val currentIndex = player.currentMediaItemIndex
@@ -1773,7 +1774,7 @@ class MusicService :
         clearAutomix()
         automixSeedMediaId = null
         autoAddedMediaIds.clear()
-        val onlinePreload = queue.preloadItem?.takeIf { isOnlineNow() }
+        val onlinePreload = queue.preloadItem?.takeIf { !NetworkGate.isOffline() }
         onlinePreload?.let { preloadItem ->
             player.setMediaItem(preloadItem.toMediaItem())
             player.prepare()
@@ -1782,7 +1783,7 @@ class MusicService :
         queueLoadJob = scope.launch(SilentHandler) {
             var initialStatus =
                 withContext(Dispatchers.IO) {
-                    val offlineSeed = (queue as? YouTubeQueue)?.preloadItem?.takeUnless { isOnlineNow() }
+                    val offlineSeed = (queue as? YouTubeQueue)?.preloadItem?.takeUnless { !NetworkGate.isOffline() }
                     val status = if (offlineSeed != null) {
                         Queue.Status(title = null, items = listOf(offlineSeed.toMediaItem()), mediaItemIndex = 0)
                     } else {
@@ -1790,7 +1791,7 @@ class MusicService :
                     }
                     status.withStoredSongs().filterExplicit(dataStore.get(HideExplicitKey, false)).filterVideo(dataStore.get(HideVideoKey, false))
                 }
-            val offline = !isOnlineNow()
+            val offline = NetworkGate.isOffline()
             if (offline) {
                 val selected = initialStatus.items.getOrNull(initialStatus.mediaItemIndex)
                 val available = withContext(Dispatchers.IO) {
@@ -1856,7 +1857,7 @@ class MusicService :
                         try {
                             delay(2000)
                             if (!isActive || queueRevision != revision ||
-                                (!offline && (suppressAutoPlayback || !isOnlineNow()))
+                                (!offline && (suppressAutoPlayback || NetworkGate.isOffline()))
                             ) return@launch
 
                             if (windowStart > 0) {
@@ -1881,7 +1882,7 @@ class MusicService :
         }.also { job ->
             job.invokeOnCompletion { failure ->
                 if (failure != null) scope.launch {
-                    if (queueRevision == revision && !isOnlineNow()) filterActiveQueueForOfflinePlayback()
+                    if (queueRevision == revision && NetworkGate.isOffline()) filterActiveQueueForOfflinePlayback()
                 }
             }
         }
@@ -1915,7 +1916,7 @@ class MusicService :
             showTogetherNotice(getString(R.string.not_allowed), key = "GUEST_RADIO_UNSUPPORTED")
             return
         }
-        if (!isOnlineNow()) return
+        if (NetworkGate.isOffline()) return
         suppressAutoPlayback = false
         val currentMediaMetadata = player.currentMetadata ?: return
 
@@ -1928,7 +1929,7 @@ class MusicService :
                 radioQueue.initialStatusWithFeedback().filterExplicit(dataStore.get(HideExplicitKey, false)).filterVideo(dataStore.get(HideVideoKey, false))
             }
 
-            if (player.currentMediaItem?.mediaId != currentMediaId || suppressAutoPlayback || !isOnlineNow()) return@launch
+            if (player.currentMediaItem?.mediaId != currentMediaId || suppressAutoPlayback || NetworkGate.isOffline()) return@launch
             if (initialStatus.title != null) {
                 queueTitle = initialStatus.title
             }
@@ -3887,7 +3888,7 @@ class MusicService :
     scrobbleManager?.onSongStop()
 
     if (!timelineEmpty &&
-        isOnlineNow() && dataStore.get(AutoLoadMoreKey, true) &&
+        !NetworkGate.isOffline() && dataStore.get(AutoLoadMoreKey, true) &&
         reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT &&
         player.repeatMode == REPEAT_MODE_OFF
     ) {
@@ -3908,7 +3909,7 @@ class MusicService :
 
     if (!suppressAutoPlayback &&
         !timelineEmpty &&
-        isOnlineNow() && dataStore.get(AutoLoadMoreKey, true) &&
+        !NetworkGate.isOffline() && dataStore.get(AutoLoadMoreKey, true) &&
         reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT &&
         player.mediaItemCount - player.currentMediaItemIndex <= 5 &&
         currentQueue.hasNextPage() &&
@@ -3919,7 +3920,7 @@ class MusicService :
             val mediaItems =
                 reuseSongMetadata(queue.nextPage()).filterExplicit(dataStore.get(HideExplicitKey, false)).filterVideo(dataStore.get(HideVideoKey, false))
             val additions = if (queue is YouTubeQueue && queue.isTrackRadio) refineAutomixItems(mediaItems) else mediaItems.drop(1)
-            if (queue !== currentQueue || suppressAutoPlayback || !isOnlineNow()) return@launch
+            if (queue !== currentQueue || suppressAutoPlayback || NetworkGate.isOffline()) return@launch
             if (player.playbackState != STATE_IDLE) {
                 player.addMediaItems(additions)
             } else {
@@ -3930,14 +3931,14 @@ class MusicService :
     
     if (!suppressAutoPlayback &&
         !timelineEmpty &&
-        isOnlineNow() && dataStore.get(AutoLoadMoreKey, true) &&
+        !NetworkGate.isOffline() && dataStore.get(AutoLoadMoreKey, true) &&
         reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT &&
         player.repeatMode == REPEAT_MODE_OFF &&
         player.mediaItemCount - player.currentMediaItemIndex <= 3 &&
         !currentQueue.hasNextPage()
     ) {
         scope.launch(SilentHandler) {
-            if (suppressAutoPlayback || !isOnlineNow() || player.playbackState == STATE_IDLE || player.mediaItemCount == 0) return@launch
+            if (suppressAutoPlayback || NetworkGate.isOffline() || player.playbackState == STATE_IDLE || player.mediaItemCount == 0) return@launch
             val queueIds = (0 until player.mediaItemCount).map { player.getMediaItemAt(it).mediaId }.toSet()
             val currentMediaMetadata = player.currentMetadata
             val currentMediaId = currentMediaMetadata?.id?.trim().orEmpty()
@@ -4011,12 +4012,12 @@ class MusicService :
 
     if (!suppressAutoPlayback &&
         playbackState == Player.STATE_ENDED &&
-        isOnlineNow() && dataStore.get(AutoLoadMoreKey, true) &&
+        !NetworkGate.isOffline() && dataStore.get(AutoLoadMoreKey, true) &&
         player.repeatMode == REPEAT_MODE_OFF &&
         player.currentMediaItem != null
     ) {
         scope.launch(SilentHandler) {
-            if (suppressAutoPlayback || !isOnlineNow() || sleepTimer.stoppedByTimer || player.playbackState == STATE_IDLE || player.mediaItemCount == 0) return@launch
+            if (suppressAutoPlayback || NetworkGate.isOffline() || sleepTimer.stoppedByTimer || player.playbackState == STATE_IDLE || player.mediaItemCount == 0) return@launch
             val lastMediaMetadata = player.currentMetadata
             val existingAutomix = automixItems.value.takeIf { automixSeedMediaId == lastMediaMetadata?.id }.orEmpty()
             if (existingAutomix.isNotEmpty()) {
@@ -4043,7 +4044,7 @@ class MusicService :
                                 .filterVideo(hideVideo),
                         )
 
-                        if (player.currentMetadata?.id != lastMediaMetadata.id || player.playbackState != Player.STATE_ENDED || suppressAutoPlayback || !isOnlineNow()) return@onSuccess
+                        if (player.currentMetadata?.id != lastMediaMetadata.id || player.playbackState != Player.STATE_ENDED || suppressAutoPlayback || NetworkGate.isOffline()) return@onSuccess
                         if (radioItems.isNotEmpty()) {
                             autoAddedMediaIds.clear()
                             player.setMediaItems(radioItems, 0, 0)
@@ -4375,7 +4376,7 @@ class MusicService :
         val isConnectionError = (error.cause?.cause is PlaybackException) &&
                 (error.cause?.cause as PlaybackException).errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
 
-        if (!isOnlineNow()) {
+        if (NetworkGate.isOffline()) {
             if (canFilterOfflineQueue()) {
                 filterActiveQueueForOfflinePlayback()
             } else if (handoverController.selected.value == null) {
@@ -4576,7 +4577,10 @@ class MusicService :
         }.onFailure { Timber.tag("CoverStore").w(it, "Cover maintenance failed") }
     }
 
-    private fun createCacheDataSource(blockOnCache: Boolean = false): CacheDataSource.Factory =
+    private fun createCacheDataSource(
+        upstreamFactory: DataSource.Factory,
+        blockOnCache: Boolean = false
+    ): CacheDataSource.Factory =
         CacheDataSource
             .Factory()
             .setCache(downloadCache)
@@ -4584,14 +4588,7 @@ class MusicService :
                 CacheDataSource
                     .Factory()
                     .setCache(playerCache)
-                    .setUpstreamDataSourceFactory(
-                        DefaultDataSource.Factory(
-                            this,
-                            OkHttpDataSource.Factory(
-                                mediaOkHttpClient,
-                            ),
-                        ),
-                    )
+                    .setUpstreamDataSourceFactory(upstreamFactory)
                     .setFlags(FLAG_IGNORE_CACHE_ON_ERROR or if (blockOnCache) FLAG_BLOCK_ON_CACHE else 0)
             ).setCacheWriteDataSinkFactory(null)
             .setFlags(FLAG_IGNORE_CACHE_ON_ERROR or if (blockOnCache) FLAG_BLOCK_ON_CACHE else 0)
@@ -4677,7 +4674,13 @@ class MusicService :
     internal fun createConnectMediaSource(): DataSource = createDataSourceFactory(peerMedia = false).createDataSource()
 
     private fun createDataSourceFactory(peerMedia: Boolean = true): DataSource.Factory {
-        val cacheFactory = createCacheDataSource(blockOnCache = !peerMedia)
+        val networkFactory = OfflineAwareDataSource.Factory(
+            OkHttpDataSource.Factory(mediaOkHttpClient)
+        )
+        val cacheFactory = createCacheDataSource(
+            DefaultDataSource.Factory(this, networkFactory),
+            blockOnCache = !peerMedia
+        )
         val localFactory = DefaultDataSource.Factory(this)
         val routingFactory = DataSource.Factory {
             LocalAwareDataSource(cacheFactory.createDataSource(), localFactory.createDataSource())
@@ -4704,7 +4707,9 @@ class MusicService :
                 return@Factory dataSpec
             }
 
-            if (!isOnlineNow()) throw java.io.IOException("Song is not fully available offline")
+            if (NetworkGate.isOffline()) {
+                throw OfflineBlockedException(host = null, reach = NetworkGate.state().reach)
+            }
 
             playbackUrlCache[mediaId]?.takeIf { it.second > System.currentTimeMillis() }?.let {
                 android.util.Log.i("StreamTiming", "$mediaId url served from cache (no resolve)")
@@ -4815,7 +4820,7 @@ class MusicService :
      * starts instantly instead of waiting for the URL work. Must be called on the main thread.
      */
     private fun prefetchNextStream() {
-        if (!isOnlineNow() || handoverController.hasMediaProvider) return
+        if (NetworkGate.isOffline() || handoverController.hasMediaProvider) return
         val nextIndex = player.nextMediaItemIndex
         if (nextIndex == C.INDEX_UNSET || nextIndex !in 0 until player.mediaItemCount) return
         val nextId = player.getMediaItemAt(nextIndex).mediaId.trim().takeIf { it.isNotBlank() } ?: return
