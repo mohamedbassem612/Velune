@@ -6,17 +6,24 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
@@ -126,7 +133,8 @@ fun WelcomeGate() {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color(0xFF080808)),
+                    .background(Color(0xFF080808))
+                    .windowInsetsPadding(WindowInsets.safeDrawing),
                 contentAlignment = Alignment.Center
             ) {
                 AnimatedVisibility(
@@ -135,81 +143,96 @@ fun WelcomeGate() {
                 ) {
                     Column(
                         modifier = Modifier
-                            .fillMaxWidth()
                             .widthIn(max = 440.dp)
+                            .fillMaxSize()
                             .padding(horizontal = 32.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
+                        horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        if (hasWhatsNew) {
-                            Text(
-                                text = "♫",
-                                fontSize = 64.sp,
-                                color = MaterialTheme.colorScheme.primary
-                            )
+                        BoxWithConstraints(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                        ) {
+                            val scrollState = rememberScrollState()
 
-                            Spacer(modifier = Modifier.height(16.dp))
-                        }
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = maxHeight)
+                                    .verticalScroll(scrollState),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center
+                            ) {
+                                if (hasWhatsNew) {
+                                    Text(
+                                        text = "♫",
+                                        fontSize = 64.sp,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    Spacer(modifier = Modifier.height(16.dp))
+                                }
 
-                        Text(
-                            text = if (isReturningUser) "Welcome back" else "Velune",
-                            fontSize = 42.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White,
-                            textAlign = TextAlign.Center
-                        )
+                                Text(
+                                    text = if (isReturningUser) "Welcome back" else "Velune",
+                                    fontSize = 42.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White,
+                                    textAlign = TextAlign.Center
+                                )
 
-                        if (hasWhatsNew) {
-                            Spacer(modifier = Modifier.height(12.dp))
+                                if (hasWhatsNew) {
+                                    Spacer(modifier = Modifier.height(12.dp))
 
-                            Text(
-                                text = "Your music. Your experience.",
-                                fontSize = 20.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = Color.White,
-                                textAlign = TextAlign.Center
-                            )
+                                    Text(
+                                        text = "Your music. Your experience.",
+                                        fontSize = 20.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Color.White,
+                                        textAlign = TextAlign.Center
+                                    )
 
-                            Spacer(modifier = Modifier.height(12.dp))
+                                    Spacer(modifier = Modifier.height(12.dp))
 
-                            Text(
-                                text = if (isReturningUser) {
-                                    "Here's what's new in this update."
+                                    Text(
+                                        text = if (isReturningUser) {
+                                            "Here's what's new in this update."
+                                        } else {
+                                            "Welcome to a better way to enjoy your music."
+                                        },
+                                        fontSize = 15.sp,
+                                        color = Color(0xFFAAAAAA),
+                                        textAlign = TextAlign.Center
+                                    )
+
+                                    Spacer(modifier = Modifier.height(28.dp))
+
+                                    Text(
+                                        text = "What's new in $currentVersion",
+                                        fontSize = 18.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White,
+                                        textAlign = TextAlign.Center
+                                    )
+
+                                    Spacer(modifier = Modifier.height(16.dp))
+
+                                    whatsNewItems?.forEach { item ->
+                                        WelcomeFeature("•", item)
+                                    }
                                 } else {
-                                    "Welcome to a better way to enjoy your music."
-                                },
-                                fontSize = 15.sp,
-                                color = Color(0xFFAAAAAA),
-                                textAlign = TextAlign.Center
-                            )
+                                    Spacer(modifier = Modifier.height(12.dp))
 
-                            Spacer(modifier = Modifier.height(28.dp))
+                                    Text(
+                                        text = "You're on version $currentVersion.",
+                                        fontSize = 15.sp,
+                                        color = Color(0xFFAAAAAA),
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
 
-                            Text(
-                                text = "What's new in $currentVersion",
-                                fontSize = 18.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White,
-                                textAlign = TextAlign.Center
-                            )
-
-                            Spacer(modifier = Modifier.height(16.dp))
-
-                            whatsNewItems?.forEach { item ->
-                                WelcomeFeature("•", item)
+                                Spacer(modifier = Modifier.height(32.dp))
                             }
-                        } else {
-                            Spacer(modifier = Modifier.height(12.dp))
-
-                            Text(
-                                text = "You're on version $currentVersion.",
-                                fontSize = 15.sp,
-                                color = Color(0xFFAAAAAA),
-                                textAlign = TextAlign.Center
-                            )
                         }
-
-                        Spacer(modifier = Modifier.height(32.dp))
 
                         Button(
                             onClick = {
@@ -246,11 +269,11 @@ private fun WelcomeFeature(
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically
+        verticalAlignment = Alignment.Top
     ) {
         Box(
             modifier = Modifier.size(24.dp),
-            contentAlignment = Alignment.Center
+            contentAlignment = Alignment.TopCenter
         ) {
             Text(
                 text = icon,
@@ -263,8 +286,10 @@ private fun WelcomeFeature(
 
         Text(
             text = description,
+            modifier = Modifier.weight(1f),
             fontSize = 15.sp,
-            color = Color(0xFFE0E0E0)
+            color = Color(0xFFE0E0E0),
+            textAlign = TextAlign.Start
         )
     }
 }
