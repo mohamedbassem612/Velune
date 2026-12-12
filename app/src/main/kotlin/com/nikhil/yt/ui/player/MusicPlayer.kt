@@ -18,6 +18,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.geometry.Rect
@@ -53,16 +54,6 @@ import com.nikhil.yt.utils.rememberPreference
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 
-private data class PendingArtworkSwipe(
-    val sourceId: String,
-    val targetId: String,
-    val direction: Int,
-    val sourceIndex: Int,
-    val targetIndex: Int,
-    val previousArtwork: MediaMetadata?,
-    val nextArtwork: MediaMetadata?,
-)
-
 /** All playback actions use the existing service connection; opening a surface never loads a queue. */
 @Composable
 fun BottomSheetPlayer(
@@ -79,9 +70,12 @@ fun BottomSheetPlayer(
     val canNext by connection.canSkipNext.collectAsState()
     val canPrevious by connection.canSkipPrevious.collectAsState()
     val queueWindows by connection.queueWindows.collectAsState()
-    val currentWindowIndex by connection.currentWindowIndex.collectAsState()
-    val nextMetadata = queueWindows.getOrNull(currentWindowIndex + 1)?.mediaItem?.metadata
-    val previousMetadata = queueWindows.getOrNull(currentWindowIndex - 1)?.mediaItem?.metadata
+    val nextMetadata = queueWindows
+        .getOrNull(connection.player.nextMediaItemIndex)
+        ?.mediaItem?.metadata
+    val previousMetadata = queueWindows
+        .getOrNull(connection.player.previousMediaItemIndex)
+        ?.mediaItem?.metadata
     val automix by connection.service.automixItems.collectAsState()
     LaunchedEffect(canNext, automix, metadata?.id) {
         if (connection.service.handoverController.selected.value == null && !canNext && automix.isNotEmpty()) {
@@ -96,71 +90,45 @@ fun BottomSheetPlayer(
     val artworkCarouselState = rememberArtworkCarouselSwipeState()
     val canSwipe = state.isCollapsed && swipeEnabled && useNewMiniPlayerDesign
     val artworkSwipeEnabled = swipeEnabled && useNewMiniPlayerDesign
-    var pendingArtworkSwipe by remember { mutableStateOf<PendingArtworkSwipe?>(null) }
+    LaunchedEffect(canSwipe) {
+        if (!canSwipe) swipeState.reset()
+    }
 
-    LaunchedEffect(canSwipe) { if (!canSwipe) swipeState.reset() }
     LaunchedEffect(artworkSwipeEnabled, state.isCollapsed) {
-        if (!artworkSwipeEnabled || state.isCollapsed) artworkCarouselState.reset()
-    }
-
-    LaunchedEffect(metadata?.id, currentWindowIndex, queueWindows, pendingArtworkSwipe) {
-        val pending = pendingArtworkSwipe ?: run {
+        if (!artworkSwipeEnabled || state.isCollapsed) {
             artworkCarouselState.reset()
-            return@LaunchedEffect
-        }
-        when {
-            metadata?.id == pending.targetId -> {
-                pendingArtworkSwipe = null
-                artworkCarouselState.reset()
-            }
-            metadata?.id != pending.sourceId -> {
-                pendingArtworkSwipe = null
-                artworkCarouselState.reset()
-            }
-            currentWindowIndex != pending.sourceIndex && currentWindowIndex != pending.targetIndex -> {
-                pendingArtworkSwipe = null
-                artworkCarouselState.reset()
-            }
-            queueWindows.getOrNull(pending.targetIndex)?.mediaItem?.metadata?.id != pending.targetId -> {
-                pendingArtworkSwipe = null
-                artworkCarouselState.reset()
-            }
         }
     }
 
-    LaunchedEffect(pendingArtworkSwipe) {
-        if (pendingArtworkSwipe != null) {
-            delay(5_000)
-            if (pendingArtworkSwipe != null) {
-                pendingArtworkSwipe = null
-                artworkCarouselState.reset()
-            }
-        }
+    // The carousel hands off only when the actual player metadata changes.
+    LaunchedEffect(metadata?.id) {
+        artworkCarouselState.onMediaItemChanged(metadata?.id)
     }
 
-    val commitArtworkSwipe: (Int) -> Boolean = { direction ->
+    val commitArtworkSwipe: (Int) -> String? = { direction ->
         val current = metadata
-        val index = currentWindowIndex
-        val targetIndex = index + if (direction < 0) 1 else -1
-        val target = queueWindows.getOrNull(targetIndex)?.mediaItem?.metadata
+        val target = if (direction < 0) nextMetadata else previousMetadata
         val allowed = if (direction < 0) canNext else canPrevious
-        if (state.isCollapsed || !artworkSwipeEnabled || pendingArtworkSwipe != null ||
-            current == null || target == null || !allowed ||
-            target.id == current.id || index < 0
+
+        if (
+            state.isCollapsed ||
+            !artworkSwipeEnabled ||
+            current == null ||
+            target == null ||
+            !allowed ||
+            target.id == current.id
         ) {
-            false
+            null
         } else {
-            pendingArtworkSwipe = PendingArtworkSwipe(
-                sourceId = current.id,
-                targetId = target.id,
-                direction = direction,
-                sourceIndex = index,
-                targetIndex = targetIndex,
-                previousArtwork = previousMetadata,
-                nextArtwork = nextMetadata,
-            )
-            if (direction < 0) connection.seekToNext() else connection.seekToPrevious()
-            true
+            val sourceId = current.id
+
+            if (direction < 0) {
+                connection.seekToNext()
+            } else {
+                connection.seekToPrevious()
+            }
+
+            sourceId
         }
     }
 
@@ -251,55 +219,104 @@ fun BottomSheetPlayer(
                         clipRect(top = viewportTop * progress,
                             bottom = size.height + (viewportBottom - size.height) * progress) { this@drawWithContent.drawContent() }
                     }) {
-                        val currentArtworkModifier = Modifier.absoluteOffset(with(density) { cover.left.toDp() }, with(density) { cover.top.toDp() })
-                            .size(with(density) { cover.width.toDp() }, with(density) { cover.height.toDp() })
-                            .then(
-                                if (state.isCollapsed) {
-                                    Modifier.miniPlayerSwipe(swipeState, canSwipe, connection::seekToPrevious, connection::seekToNext,
-                                        canPrevious, canNext, swipeSensitivity, active = true)
-                                } else {
-                                    Modifier.artworkCarouselSwipe(
+                        val currentArtworkModifier = Modifier
+                            .absoluteOffset(
+                                with(density) { cover.left.toDp() },
+                                with(density) { cover.top.toDp() },
+                            )
+                            .size(
+                                with(density) { cover.width.toDp() },
+                                with(density) { cover.height.toDp() },
+                            )
+
+                        if (!state.isCollapsed && artworkSwipeEnabled) {
+                            Box(
+                                Modifier
+                                    .absoluteOffset(
+                                        with(density) { cover.left.toDp() },
+                                        with(density) { cover.top.toDp() },
+                                    )
+                                    .size(
+                                        with(density) { cover.width.toDp() },
+                                        with(density) { cover.height.toDp() },
+                                    )
+                                    .clipToBounds()
+                                    .artworkCarouselSwipe(
                                         state = artworkCarouselState,
                                         enabled = artworkSwipeEnabled,
-                                        onPrevious = connection::seekToPrevious,
-                                        onNext = connection::seekToNext,
                                         canPrevious = canPrevious && previousMetadata != null,
                                         canNext = canNext && nextMetadata != null,
                                         sensitivity = swipeSensitivity,
                                         onCommit = commitArtworkSwipe,
                                     )
+                            ) {
+                                previousMetadata?.let { previous ->
+                                    MusicArtwork(
+                                        previous.thumbnailUrl,
+                                        songId = previous.id,
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .graphicsLayer {
+                                                val baseOffset = artworkCarouselState.offsetFor(metadata?.id)
+                                                translationX = baseOffset - size.width
+                                            },
+                                    )
                                 }
+
+                                MusicArtwork(
+                                    metadata?.thumbnailUrl,
+                                    songId = metadata?.id,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .graphicsLayer {
+                                            translationX = artworkCarouselState.offsetFor(metadata?.id)
+                                        },
+                                )
+
+                                nextMetadata?.let { next ->
+                                    MusicArtwork(
+                                        next.thumbnailUrl,
+                                        songId = next.id,
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .graphicsLayer {
+                                                val baseOffset = artworkCarouselState.offsetFor(metadata?.id)
+                                                translationX = baseOffset + size.width
+                                            },
+                                    )
+                                }
+                            }
+                        } else {
+                            MusicArtwork(
+                                metadata?.thumbnailUrl,
+                                songId = metadata?.id,
+                                modifier = currentArtworkModifier
+                                    .then(
+                                        if (state.isCollapsed) {
+                                            Modifier.miniPlayerSwipe(
+                                                swipeState,
+                                                canSwipe,
+                                                connection::seekToPrevious,
+                                                connection::seekToNext,
+                                                canPrevious,
+                                                canNext,
+                                                swipeSensitivity,
+                                                active = true,
+                                            )
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
+                                    .then(
+                                        if (progress == 0f) {
+                                            Modifier.clickable(onClick = state::expandSoft)
+                                        } else {
+                                            Modifier
+                                        }
+                                    ),
                             )
-                            .then(if (progress == 0f) Modifier.clickable(onClick = state::expandSoft) else Modifier)
-
-                        if (!state.isCollapsed && artworkSwipeEnabled) {
-                            val displayedPrevious = pendingArtworkSwipe?.previousArtwork ?: previousMetadata
-                            val displayedNext = pendingArtworkSwipe?.nextArtwork ?: nextMetadata
-
-                            displayedPrevious?.let { previous ->
-                                MusicArtwork(previous.thumbnailUrl, songId = previous.id, modifier =
-                                    Modifier.absoluteOffset(
-                                        x = with(density) { cover.left.toDp() } + dp(
-                                            if (artworkCarouselState.direction > 0) artworkCarouselState.incomingOffset else -widthPx
-                                        ),
-                                        y = with(density) { cover.top.toDp() },
-                                    ).size(with(density) { cover.width.toDp() }, with(density) { cover.height.toDp() }))
-                            }
-                            displayedNext?.let { next ->
-                                MusicArtwork(next.thumbnailUrl, songId = next.id, modifier =
-                                    Modifier.absoluteOffset(
-                                        x = with(density) { cover.left.toDp() } + dp(
-                                            if (artworkCarouselState.direction < 0) artworkCarouselState.incomingOffset else widthPx
-                                        ),
-                                        y = with(density) { cover.top.toDp() },
-                                    ).size(with(density) { cover.width.toDp() }, with(density) { cover.height.toDp() }))
-                            }
                         }
 
-                        MusicArtwork(metadata?.thumbnailUrl, songId = metadata?.id, modifier =
-                            currentArtworkModifier.graphicsLayer {
-                                translationX = if (state.isCollapsed) 0f else artworkCarouselState.currentOffset
-                            })
                         MusicTrackInfo(metadata?.title.orEmpty(), metadata?.artists?.joinToString { it.name }.orEmpty(),
                             expandedFraction = progress,
                             modifier = Modifier.absoluteOffset(with(density) { title.left.toDp() }, with(density) { title.top.toDp() })

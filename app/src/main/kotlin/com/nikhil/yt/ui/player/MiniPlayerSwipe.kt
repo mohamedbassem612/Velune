@@ -20,6 +20,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
@@ -118,8 +119,13 @@ internal fun Modifier.miniPlayerSwipe(
 @Stable
 internal class ArtworkCarouselSwipeState {
     private val translation = Animatable(0f)
+
     private var animation: Job? = null
+    private var handoffTimeout: Job? = null
     private var widthPx = 0f
+
+    // The media ID that was current when the seek was committed.
+    private var awaitingSourceId: String? = null
 
     var direction by mutableIntStateOf(0)
         private set
@@ -127,28 +133,44 @@ internal class ArtworkCarouselSwipeState {
     var isSettling by mutableStateOf(false)
         private set
 
-    private var awaitingHandoff by mutableStateOf(false)
-
     val currentOffset: Float
         get() = translation.value
 
-    val incomingOffset: Float
-        get() = translation.value - direction * widthPx
+    /**
+     * Once the current media ID differs from the committed source ID,
+     * draw that media item's layer at offset zero immediately.
+     *
+     * This does not depend on the LaunchedEffect running first.
+     */
+    fun offsetFor(mediaId: String?): Float {
+        val sourceId = awaitingSourceId
+        return if (sourceId != null && mediaId != sourceId) {
+            0f
+        } else {
+            translation.value
+        }
+    }
 
-    val isBusy: Boolean
-        get() = isSettling || awaitingHandoff
-
-    fun start(width: Float): Boolean {
-        if (isBusy || width <= 0f) return false
+    fun start(width: Float, scope: CoroutineScope): Boolean {
+        if (isSettling || width <= 0f) return false
 
         animation?.cancel()
+        handoffTimeout?.cancel()
+        handoffTimeout = null
+        awaitingSourceId = null
+
         widthPx = width
         direction = 0
+
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            translation.snapTo(0f)
+        }
+
         return true
     }
 
     fun drag(distance: Float, scope: CoroutineScope) {
-        if (isBusy) return
+        if (isSettling) return
 
         direction = when {
             distance < 0f -> -1
@@ -161,37 +183,38 @@ internal class ArtworkCarouselSwipeState {
         }
     }
 
-    /**
-     * Animates out first, then asks the caller to commit the skip.
-     * If validation rejects the commit, the artwork animates back to its origin.
-     */
     fun finish(
-        commit: Boolean,
+        direction: Int,
         scope: CoroutineScope,
-        onCommitted: () -> Boolean,
+        onCommitted: (Int) -> String?,
     ) {
-        if (isBusy) return
+        if (isSettling) return
 
-        val target = if (commit) direction * widthPx else 0f
-        if (commit && direction == 0) return
+        val committedDirection = direction.coerceIn(-1, 1)
+        val target = committedDirection * widthPx
 
         isSettling = true
         animation?.cancel()
-        animation = scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            translation.animateTo(
-                target,
-                spring(
-                    dampingRatio = Spring.DampingRatioNoBouncy,
-                    stiffness = Spring.StiffnessMediumLow,
-                ),
-            )
 
-            if (commit) {
-                val accepted = onCommitted()
-                if (accepted) {
-                    // Keep both layers exactly where they are until mediaMetadata changes.
-                    awaitingHandoff = true
-                } else {
+        animation = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                translation.animateTo(
+                    target,
+                    spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = Spring.StiffnessMediumLow,
+                    ),
+                )
+
+                if (committedDirection == 0) {
+                    this@ArtworkCarouselSwipeState.direction = 0
+                    return@launch
+                }
+
+                val sourceId = onCommitted(committedDirection)
+
+                // Rejected commit: return to the original artwork.
+                if (sourceId == null) {
                     translation.animateTo(
                         0f,
                         spring(
@@ -199,23 +222,64 @@ internal class ArtworkCarouselSwipeState {
                             stiffness = Spring.StiffnessMediumLow,
                         ),
                     )
-                    direction = 0
+                    this@ArtworkCarouselSwipeState.direction = 0
+                    return@launch
                 }
-            } else {
-                direction = 0
-            }
 
-            isSettling = false
+                // Keep the handoff outstanding until the media ID changes.
+                awaitingSourceId = sourceId
+                isSettling = false
+
+                handoffTimeout?.cancel()
+                handoffTimeout = scope.launch {
+                    delay(2_000)
+
+                    if (awaitingSourceId == sourceId) {
+                        isSettling = true
+
+                        translation.animateTo(
+                            0f,
+                            spring(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = Spring.StiffnessMediumLow,
+                            ),
+                        )
+
+                        awaitingSourceId = null
+                        direction = 0
+                        isSettling = false
+                    }
+                }
+            } finally {
+                isSettling = false
+            }
         }
+    }
+
+    suspend fun onMediaItemChanged(mediaId: String?) {
+        val sourceId = awaitingSourceId ?: return
+
+        if (mediaId == null || mediaId == sourceId) return
+
+        handoffTimeout?.cancel()
+        handoffTimeout = null
+        awaitingSourceId = null
+
+        translation.snapTo(0f)
+        direction = 0
     }
 
     suspend fun reset() {
         animation?.cancel()
+        handoffTimeout?.cancel()
+
         animation = null
+        handoffTimeout = null
+        awaitingSourceId = null
+
         translation.snapTo(0f)
         direction = 0
         isSettling = false
-        awaitingHandoff = false
     }
 }
 
@@ -232,19 +296,16 @@ internal fun rememberArtworkCarouselSwipeState() =
 internal fun Modifier.artworkCarouselSwipe(
     state: ArtworkCarouselSwipeState,
     enabled: Boolean,
-    onPrevious: () -> Unit,
-    onNext: () -> Unit,
     canPrevious: Boolean,
     canNext: Boolean,
     sensitivity: Float,
-    onCommit: (direction: Int) -> Boolean,
+    onCommit: (direction: Int) -> String?,
 ): Modifier {
     val scope = rememberCoroutineScope()
-    val previous by rememberUpdatedState(onPrevious)
-    val next by rememberUpdatedState(onNext)
+    val commit by rememberUpdatedState(onCommit)
     val previousAvailable by rememberUpdatedState(canPrevious)
     val nextAvailable by rememberUpdatedState(canNext)
-    val commit by rememberUpdatedState(onCommit)
+
     val threshold = with(LocalDensity.current) {
         (104f - 80f * sensitivity.coerceIn(0f, 1f)).dp.toPx()
     }
@@ -256,22 +317,31 @@ internal fun Modifier.artworkCarouselSwipe(
         detectHorizontalDragGestures(
             onDragStart = {
                 distance = 0f
-                started = enabled && state.start(size.width.toFloat())
+                started = enabled && state.start(size.width.toFloat(), scope)
             },
             onHorizontalDrag = { change, amount ->
                 change.consume()
+
                 if (started) {
                     distance += amount
+
                     val allowed = when {
                         distance < 0f -> nextAvailable
                         distance > 0f -> previousAvailable
                         else -> false
                     }
-                    state.drag(if (allowed) distance else 0f, scope)
+
+                    state.drag(
+                        distance = if (allowed) distance else 0f,
+                        scope = scope,
+                    )
                 }
             },
             onDragCancel = {
-                if (started) state.finish(false, scope) { false }
+                if (started) {
+                    state.finish(0, scope, commit)
+                }
+
                 started = false
                 distance = 0f
             },
@@ -283,13 +353,7 @@ internal fun Modifier.artworkCarouselSwipe(
                         else -> 0
                     }
 
-                    state.finish(direction != 0, scope) {
-                        if (direction == 0) {
-                            false
-                        } else {
-                            commit(direction)
-                        }
-                    }
+                    state.finish(direction, scope, commit)
                 }
 
                 started = false
