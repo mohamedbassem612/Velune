@@ -114,3 +114,10 @@ fun <T : YTItem> List<T>.filterVideo(enabled: Boolean = true) =
     } else {
         this
     }
+
+/** True for music-video / user-uploaded-video results, false for official audio tracks. */
+val SongItem.isVideo: Boolean
+    get() {
+        val type = endpoint?.watchEndpointMusicSupportedConfigs?.watchEndpointMusicConfig?.musicVideoType
+        return type == MUSIC_VIDEO_TYPE_OMV || type == MUSIC_VIDEO_TYPE_UGC
+    }

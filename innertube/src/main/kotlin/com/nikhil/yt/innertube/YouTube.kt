@@ -25,6 +25,7 @@ import com.nikhil.yt.innertube.models.SearchSuggestions
 import com.nikhil.yt.innertube.models.Run
 import com.nikhil.yt.innertube.models.Runs
 import com.nikhil.yt.innertube.models.SongItem
+import com.nikhil.yt.innertube.models.isVideo
 import com.nikhil.yt.innertube.models.WatchEndpoint
 import com.nikhil.yt.innertube.models.WatchEndpoint.WatchEndpointMusicSupportedConfigs.WatchEndpointMusicConfig.Companion.MUSIC_VIDEO_TYPE_ATV
 import com.nikhil.yt.innertube.models.YouTubeClient
@@ -243,11 +244,45 @@ object YouTube {
             }
         }
 
-        SearchSummaryPage(summaries = parsedSummaries)
+        SearchSummaryPage(summaries = parsedSummaries.replaceVideosWithMatchingSongs())
     }
 
 
 
+
+    /**
+     * A music video and its official audio track come back as two results. When both are present, keep only the
+     * audio track, in the place the video had (so a video Top result becomes the song). Matching is by artists and
+     * duration, because titles differ between the video and the track. Videos without a match stay.
+     */
+    private fun List<SearchSummary>.replaceVideosWithMatchingSongs(): List<SearchSummary> {
+        val all = flatMap { it.items }.filterIsInstance<SongItem>()
+        val songs = all.filter { !it.isVideo }
+
+        fun SongItem.artistKey() = artists.map { it.name.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
+
+        val replacement = all.filter { it.isVideo }.mapNotNull { video ->
+            val duration = video.duration ?: return@mapNotNull null
+            val key = video.artistKey().takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+            val song = songs.firstOrNull { candidate ->
+                val candidateDuration = candidate.duration ?: return@firstOrNull false
+                kotlin.math.abs(candidateDuration - duration) <= 2 && candidate.artistKey() == key
+            } ?: return@mapNotNull null
+            video.id to song
+        }.toMap()
+
+        if (replacement.isEmpty()) return this
+
+        val replacedSongIds = replacement.values.mapTo(hashSetOf()) { it.id }
+        val emitted = hashSetOf<String>()
+        return mapNotNull { summary ->
+            val items = summary.items.mapNotNull { item ->
+                val target = (item as? SongItem)?.let { replacement[it.id] } ?: item
+                if (target.id in replacedSongIds && !emitted.add(target.id)) null else target
+            }
+            summary.copy(items = items).takeIf { items.isNotEmpty() }
+        }
+    }
 
     // Only the Songs tab is audio-only. Everywhere else (All, suggestions) videos are returned like YouTube Music does,
     // and the "Hide video" setting is applied by the app.

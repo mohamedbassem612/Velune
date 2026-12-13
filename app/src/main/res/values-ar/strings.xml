@@ -43,6 +43,7 @@
     <string name="filter_all">الكل</string>
     <string name="filter_songs">الأغاني</string>
     <string name="filter_videos">الفيديوهات</string>
+    <string name="video_label">فيديو</string>
     <string name="filter_albums">الألبومات</string>
     <string name="filter_artists">الفنانون</string>
     <string name="filter_playlists">قوائم التشغيل</string>

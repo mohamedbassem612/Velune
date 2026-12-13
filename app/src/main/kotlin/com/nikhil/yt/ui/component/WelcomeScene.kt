@@ -46,6 +46,9 @@ import com.nikhil.yt.utils.rememberPreference
 // Keep these entries in sync with docs/release-notes/v<version>.md.
 // CI checks that the current release notes and this list match exactly.
 private val WhatsNewContent: Map<String, List<String>> = mapOf(
+    "1.4.41" to listOf(
+        "Search now includes music videos, labels them, and replaces duplicates with their matching audio tracks."
+    ),
     "1.4.40" to listOf(
         "Stability improvement"
     ),
