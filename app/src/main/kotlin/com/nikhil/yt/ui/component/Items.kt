@@ -104,6 +104,7 @@ import coil3.request.allowHardware
 import com.nikhil.yt.utils.ArtworkConnectivity
 import com.nikhil.yt.innertube.YouTube
 import com.nikhil.yt.innertube.models.SongItem
+import com.nikhil.yt.innertube.models.isVideo
 import com.nikhil.yt.innertube.models.AlbumItem
 import com.nikhil.yt.innertube.models.ArtistItem
 import com.nikhil.yt.innertube.models.PlaylistItem
@@ -952,6 +953,7 @@ fun YouTubeListItem(
             title = item.title,
             subtitle = when (item) {
                 is SongItem -> joinByBullet(
+                    if (item.isVideo) stringResource(R.string.video_label) else null,
                     item.artists.joinToString { it.name },
                     makeTimeString(item.duration?.times(1000L)),
                     viewCountText
@@ -1031,7 +1033,11 @@ fun YouTubeGridItem(
     },
     subtitle = {
         val subtitle = when (item) {
-            is SongItem -> joinByBullet(item.artists.joinToString { it.name }, makeTimeString(item.duration?.times(1000L)))
+            is SongItem -> joinByBullet(
+                if (item.isVideo) stringResource(R.string.video_label) else null,
+                item.artists.joinToString { it.name },
+                makeTimeString(item.duration?.times(1000L)),
+            )
             is AlbumItem -> joinByBullet(item.artists?.joinToString { it.name }, item.year?.toString())
             is ArtistItem -> null
             is PlaylistItem -> joinByBullet(item.author?.name, item.songCountText)
