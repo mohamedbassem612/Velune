@@ -159,7 +159,7 @@ object YouTube {
                 it.musicResponsiveListItemRenderer?.let { renderer ->
                     SearchSuggestionPage.fromMusicResponsiveListItemRenderer(renderer)
                 }
-            }.orEmpty().filter { it.isAudioSearchResult() }
+            }.orEmpty()
         )
     }
 
@@ -222,10 +222,7 @@ object YouTube {
                 } catch (e: Exception) {
                     null
                 }
-            }.orEmpty().mapNotNull { summary ->
-                val items = summary.items.filter { it.isAudioSearchResult() }
-                summary.copy(items = items).takeIf { items.isNotEmpty() }
-            }
+            }.orEmpty().filter { it.items.isNotEmpty() }
 
         if (parsedSummaries.size <= 1) {
 
@@ -252,6 +249,8 @@ object YouTube {
 
 
 
+    // Only the Songs tab is audio-only. Everywhere else (All, suggestions) videos are returned like YouTube Music does,
+    // and the "Hide video" setting is applied by the app.
     private fun YTItem.isAudioSearchResult(allowUnclassifiedSong: Boolean = false): Boolean {
         if (this !is SongItem) return true
         val type = endpoint?.watchEndpointMusicSupportedConfigs?.watchEndpointMusicConfig?.musicVideoType
@@ -265,7 +264,7 @@ object YouTube {
                 ?.tabRenderer?.content?.sectionListRenderer?.contents?.lastOrNull()
                 ?.musicShelfRenderer?.contents?.getItems()?.mapNotNull {
                     SearchPage.toYTItem(it)
-                }.orEmpty().filter { it.isAudioSearchResult(allowUnclassifiedSong = filter == SearchFilter.FILTER_SONG) },
+                }.orEmpty().filter { filter != SearchFilter.FILTER_SONG || it.isAudioSearchResult(allowUnclassifiedSong = true) },
             continuation = response.contents?.tabbedSearchResultsRenderer?.tabs?.firstOrNull()
                 ?.tabRenderer?.content?.sectionListRenderer?.contents?.lastOrNull()
                 ?.musicShelfRenderer?.continuations?.getContinuation()
@@ -279,7 +278,7 @@ object YouTube {
                 SearchPage.toYTItem(it.musicResponsiveListItemRenderer)
             } ?: emptyList()
         SearchResult(
-            items = items.filter { it.isAudioSearchResult(allowUnclassifiedSong = filter == SearchFilter.FILTER_SONG) },
+            items = items.filter { filter != SearchFilter.FILTER_SONG || it.isAudioSearchResult(allowUnclassifiedSong = true) },
             continuation = response.continuationContents?.musicShelfContinuation?.continuations?.getContinuation()
                 ?.takeUnless { it == continuation }
         )
