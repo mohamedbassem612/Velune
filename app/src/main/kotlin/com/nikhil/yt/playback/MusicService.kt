@@ -2076,6 +2076,10 @@ class MusicService :
                 queueKeys = queue.map { AutomixFilter.songKey(it.title, it.artist) }.toSet(),
                 historyIds = history.map { it.song.song.id }.toSet(),
                 historyKeys = history.map { AutomixFilter.songKey(it.song.song.title, it.song.artists.firstOrNull()?.name) }.toSet(),
+                queueArtists = queue.map { AutomixFilter.normalizeArtist(it.artist) }
+                    .filter { it.isNotEmpty() }
+                    .groupingBy { it }
+                    .eachCount(),
             )
             items.rankAutomix(seed, blocklist)
         }

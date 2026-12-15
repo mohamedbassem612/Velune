@@ -20,11 +20,18 @@ data class AutomixBlocklist(
     val historyKeys: Set<String> = emptySet(),
     val dislikedIds: Set<String> = emptySet(),
     val likedIds: Set<String> = emptySet(),
+    /** How many songs of each (normalized) artist are already in the queue. */
+    val queueArtists: Map<String, Int> = emptyMap(),
 )
 
 object AutomixFilter {
     const val MAX_CONSECUTIVE_SAME_ARTIST = 2
-    const val MAX_PER_ARTIST = 4
+    /** An artist may always have this many songs, even in a short queue. */
+    const val MAX_PER_ARTIST = 3
+    /** Above the floor, one artist may fill at most this share of the whole queue. */
+    const val MAX_ARTIST_SHARE = 0.35
+    /** When other artists are scarce, keep at least this many songs so the queue does not stall. */
+    const val MIN_KEEP_WHEN_DIVERSE = 4
     const val MIN_FRESH_BEFORE_REPLAY = 8
 
     private val bracketed = Regex("""[(\[{][^)\]}]*[)\]}]""")
@@ -167,24 +174,47 @@ object AutomixFilter {
             fresh.sortByDescending { scores[it.id] }
             replayed.sortByDescending { scores[it.id] }
         }
-        // Prefer fresh results, then restore recent plays only when the pool is small.
-        val result = spreadArtists(fresh, maxPerArtist, maxConsecutive)
-        if (result.size < MIN_FRESH_BEFORE_REPLAY) {
-            result += spreadArtists(replayed, maxPerArtist, maxConsecutive, result)
+        // Share of the queue per artist is counted over the whole queue, not just this batch.
+        val counts = blocklist.queueArtists.toMutableMap()
+        if (counts.isEmpty() && seed != null) {
+            normalizeArtist(seed.artist).takeIf { it.isNotEmpty() }?.let { counts[it] = 1 }
         }
+        var total = counts.values.sum()
+        val distinctArtists = (fresh + replayed).map { normalizeArtist(it.artist) }.filter { it.isNotEmpty() }.toSet()
+
+        // Prefer fresh results, then restore recent plays only when the pool is small.
+        val spread = spreadArtists(fresh, maxPerArtist, maxConsecutive, counts, total)
+        val result = spread.kept
+        total += result.size
+        var overflow = spread.overflow
+        if (result.size < MIN_FRESH_BEFORE_REPLAY) {
+            val again = spreadArtists(replayed, maxPerArtist, maxConsecutive, counts, total, result)
+            result += again.kept
+            overflow = overflow + again.overflow
+        }
+        // Songs over the artist limit are dropped, unless there is no other artist to choose from
+        // or too few songs would be left. In those cases the best of them stay at the end.
+        val keepAll = distinctArtists.size <= 1
+        val topUp = if (keepAll) overflow.size else (MIN_KEEP_WHEN_DIVERSE - result.size).coerceAtLeast(0)
+        result += overflow.take(topUp)
         return result.map { it.id }
     }
+
+    private class Spread(val kept: MutableList<AutomixCandidate>, val overflow: List<AutomixCandidate>)
 
     private fun spreadArtists(
         items: List<AutomixCandidate>,
         maxPerArtist: Int,
         maxConsecutive: Int,
+        counts: MutableMap<String, Int>,
+        startTotal: Int,
         already: List<AutomixCandidate> = emptyList(),
-    ): MutableList<AutomixCandidate> {
+    ): Spread {
         val output = ArrayList<AutomixCandidate>(items.size)
+        val overflow = ArrayList<AutomixCandidate>()
         val artists = (already + items).associate { it.id to normalizeArtist(it.artist) }
         fun artistOf(item: AutomixCandidate) = artists.getValue(item.id)
-        val counts = already.groupingBy(::artistOf).eachCount().toMutableMap()
+        var total = startTotal
         val remaining = ArrayList(items)
         val recent = ArrayDeque(already.takeLast(maxConsecutive).map(::artistOf))
 
@@ -193,19 +223,29 @@ object AutomixFilter {
             return artist.isNotEmpty() && recent.size == maxConsecutive && recent.all { it == artist }
         }
 
+        fun underLimit(c: AutomixCandidate): Boolean {
+            val artist = artistOf(c)
+            if (artist.isEmpty()) return true
+            val limit = maxOf(maxPerArtist, kotlin.math.ceil(MAX_ARTIST_SHARE * (total + 1)).toInt())
+            return (counts[artist] ?: 0) + 1 <= limit
+        }
+
         while (remaining.isNotEmpty()) {
             val pick =
-                remaining.firstOrNull { c ->
-                    val artist = artistOf(c)
-                    !repeatsRecent(c) && (artist.isEmpty() || (counts[artist] ?: 0) < maxPerArtist)
-                } ?: remaining.firstOrNull { !repeatsRecent(it) } ?: remaining.first()
+                remaining.firstOrNull { !repeatsRecent(it) && underLimit(it) }
+                    ?: remaining.firstOrNull { underLimit(it) }
+            if (pick == null) {
+                overflow.addAll(remaining)
+                break
+            }
             remaining.remove(pick)
             output.add(pick)
+            total++
             val artist = artistOf(pick)
             recent.addLast(artist)
             if (recent.size > maxConsecutive) recent.removeFirst()
             if (artist.isNotEmpty()) counts[artist] = (counts[artist] ?: 0) + 1
         }
-        return output
+        return Spread(output, overflow)
     }
 }

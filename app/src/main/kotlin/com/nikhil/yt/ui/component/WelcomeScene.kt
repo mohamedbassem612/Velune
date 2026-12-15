@@ -46,6 +46,9 @@ import com.nikhil.yt.utils.rememberPreference
 // Keep these entries in sync with docs/release-notes/v<version>.md.
 // CI checks that the current release notes and this list match exactly.
 private val WhatsNewContent: Map<String, List<String>> = mapOf(
+    "1.4.43" to listOf(
+        "AutoMix now favors a wider mix of artists and keeps the queue moving when the selection is limited."
+    ),
     "1.4.42" to listOf(
         "Download menus now show progress percentages, and song lists and menus show when a download is converting."
     ),

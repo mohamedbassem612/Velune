@@ -54,7 +54,7 @@ class AutomixFilterTest {
         val input =
             (1..6).map { c("a$it", "A song $it", "Same") } + (1..6).map { c("b$it", "B song $it", "Other$it") }
         val ids = AutomixFilter.refine(input, AutomixBlocklist())
-        assertEquals(input.size, ids.size)
+        assertTrue(ids.containsAll((1..6).map { "b$it" }))
         val artistOf = input.associate { it.id to it.artist }
         for (i in 2 until ids.size) {
             val three = listOf(ids[i - 2], ids[i - 1], ids[i]).map { artistOf[it] }
@@ -146,5 +146,25 @@ class AutomixFilterTest {
             c("artist", "Another", "A"), c("album", "Last", "A").copy(album = "Sessions"),
         )
         assertEquals(listOf("album", "artist", "style", "x", "y"), AutomixFilter.refine(pool, AutomixBlocklist(), seed = seed))
+    }
+
+    @Test fun oneArtistCannotFillMostOfTheQueue() {
+        val input = (1..20).map { c("s$it", "Same song $it", "Same") } + (1..5).map { c("o$it", "Other song $it", "Other$it") }
+        val ids = AutomixFilter.refine(input, AutomixBlocklist())
+        assertTrue(ids.containsAll((1..5).map { "o$it" }))
+        assertTrue(ids.count { it.startsWith("s") } <= 4)
+    }
+
+    @Test fun mostlyOneArtistPoolKeepsOnlyAFewOfThem() {
+        val input = (1..22).map { c("s$it", "Same song $it", "Same") } + (1..3).map { c("o$it", "Other song $it", "Other$it") }
+        val ids = AutomixFilter.refine(input, AutomixBlocklist())
+        assertEquals(3, ids.count { it.startsWith("s") })
+        assertTrue(ids.containsAll((1..3).map { "o$it" }))
+    }
+
+    @Test fun artistsAlreadyInTheQueueCountTowardsTheLimit() {
+        val input = (1..10).map { c("s$it", "Same song $it", "Same") } + (1..2).map { c("o$it", "Other song $it", "Other$it") }
+        val blocklist = AutomixBlocklist(queueArtists = mapOf(AutomixFilter.normalizeArtist("Same") to 5))
+        assertEquals(listOf("o1", "o2", "s1", "s2"), AutomixFilter.refine(input, blocklist))
     }
 }
