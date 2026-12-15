@@ -42,7 +42,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
@@ -82,6 +86,11 @@ constructor(
     private val queued = ConcurrentHashMap.newKeySet<String>()
     private val httpClient by lazy { okhttp {} }
 
+    private val _converting = MutableStateFlow<Set<String>>(emptySet())
+
+    /** Song ids that are waiting for conversion or being converted right now. */
+    val converting: StateFlow<Set<String>> = _converting.asStateFlow()
+
     fun enqueue(id: String) {
         queue(id) {
             val length = cachedLength(downloadCache, id, formatLength(id)) ?: return@queue
@@ -118,6 +127,7 @@ constructor(
 
     private fun queue(id: String, action: () -> Unit) {
         if (!queued.add(id)) return
+        _converting.update { it + id }
         scope.launch {
             try {
                 action()
@@ -127,6 +137,7 @@ constructor(
                 Timber.tag(TAG).e(e, "Conversion failed for $id")
             } finally {
                 queued.remove(id)
+                _converting.update { it - id }
             }
         }
     }
@@ -257,7 +268,11 @@ constructor(
                 mp3Library.writeVideoId(output, id)
                 val coverBytes = cover.readBytes()
                 val replaced = mp3Library.replaceArtwork(id, uri, output)
-                if (replaced) CoverStore.refreshEmbedded(context, id, coverBytes)
+                if (replaced) {
+                    // The old low quality copy is not needed anymore: the mp3 now holds the better cover
+                    runCatching { CoverStore.coverFile(context, id).delete() }
+                    CoverStore.refreshEmbedded(context, id, coverBytes)
+                }
                 return replaced || mp3Library.playableUri(id) != uri
             }
             return readImage

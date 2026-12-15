@@ -168,6 +168,10 @@ fun PlayerMenu(
 
     val download by LocalDownloadUtil.current.getDownload(mediaMetadata.id)
         .collectAsState(initial = null)
+    val converting by LocalDownloadUtil.current.isConverting(mediaMetadata.id)
+        .collectAsState(initial = false)
+    val progress by LocalDownloadUtil.current.downloadProgress(mediaMetadata.id)
+        .collectAsState(initial = null)
 
     val artists =
         remember(mediaMetadata.artists) {
@@ -518,7 +522,7 @@ fun PlayerMenu(
             }
         }
         item {
-            when (download?.state) {
+            when (if (converting) -1 else download?.state) {
                 Download.STATE_COMPLETED -> {
                     MenuSurfaceSection {
                         ListItem(
@@ -547,10 +551,21 @@ fun PlayerMenu(
                         )
                     }
                 }
+                -1 -> {
+                    MenuSurfaceSection {
+                        ListItem(
+                            headlineContent = { Text(text = stringResource(R.string.converting)) },
+                            leadingContent = {
+                                VeluneLoader(size = 24.dp)
+                            },
+                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                        )
+                    }
+                }
                 Download.STATE_QUEUED, Download.STATE_DOWNLOADING -> {
                     MenuSurfaceSection {
                         ListItem(
-                        headlineContent = { Text(text = stringResource(R.string.downloading)) },
+                        headlineContent = { Text(text = stringResource(R.string.downloading) + (progress?.let { " $it%" } ?: "")) },
                         leadingContent = {
                             VeluneLoader(size = 24.dp)
                         },

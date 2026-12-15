@@ -306,6 +306,24 @@ constructor(
 
     fun getDownload(songId: String): Flow<Download?> = downloads.map { it[songId] }
 
+    /**
+     * Percent downloaded (0-100) while the song is queued or downloading, otherwise null.
+     * Media3 does not notify on every progress step, so the value is polled.
+     */
+    fun downloadProgress(songId: String): Flow<Int?> = flow {
+        while (true) {
+            val percent = downloadManager.currentDownloads
+                .firstOrNull { it.request.id == songId }
+                ?.percentDownloaded
+            emit(percent?.takeIf { it >= 0f }?.toInt())
+            delay(500)
+        }
+    }.distinctUntilChanged()
+
+    /** True while the song is waiting for MP3 conversion or being converted. */
+    fun isConverting(songId: String): Flow<Boolean> =
+        mp3Converter.converting.map { songId in it }.distinctUntilChanged()
+
     /** True when the song has an MP3 file in the music folder that can still be opened. */
     fun hasMp3(songId: String): Boolean = mp3Library.playableUri(songId) != null
 

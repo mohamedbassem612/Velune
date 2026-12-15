@@ -130,6 +130,10 @@ fun SongMenu(
     val song = songState.value ?: originalSong
     val download by LocalDownloadUtil.current.getDownload(originalSong.id)
         .collectAsState(initial = null)
+    val converting by LocalDownloadUtil.current.isConverting(originalSong.id)
+        .collectAsState(initial = false)
+    val progress by LocalDownloadUtil.current.downloadProgress(originalSong.id)
+        .collectAsState(initial = null)
     val coroutineScope = rememberCoroutineScope()
     val syncUtils = LocalSyncUtils.current
     var refetchIconDegree by remember { mutableFloatStateOf(0f) }
@@ -669,7 +673,7 @@ fun SongMenu(
                         )
                     }
 
-                    when (download?.state) {
+                    when (if (converting) -1 else download?.state) {
                         Download.STATE_COMPLETED -> {
                             ListItem(
                                 headlineContent = {
@@ -697,9 +701,18 @@ fun SongMenu(
                                 colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                             )
                         }
+                        -1 -> {
+                            ListItem(
+                                headlineContent = { Text(text = stringResource(R.string.converting)) },
+                                leadingContent = {
+                                    VeluneLoader(size = 24.dp)
+                                },
+                                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                            )
+                        }
                         Download.STATE_QUEUED, Download.STATE_DOWNLOADING -> {
                             ListItem(
-                                headlineContent = { Text(text = stringResource(R.string.downloading)) },
+                                headlineContent = { Text(text = stringResource(R.string.downloading) + (progress?.let { " $it%" } ?: "")) },
                                 leadingContent = {
                                     VeluneLoader(size = 24.dp)
                                 },

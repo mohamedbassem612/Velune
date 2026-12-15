@@ -106,6 +106,10 @@ fun YouTubeSongMenu(
     val playerConnection = LocalPlayerConnection.current ?: return
     val librarySong by database.song(song.id).collectAsState(initial = null)
     val download by LocalDownloadUtil.current.getDownload(song.id).collectAsState(initial = null)
+    val converting by LocalDownloadUtil.current.isConverting(song.id)
+        .collectAsState(initial = false)
+    val progress by LocalDownloadUtil.current.downloadProgress(song.id)
+        .collectAsState(initial = null)
     val coroutineScope = rememberCoroutineScope()
     val syncUtils = LocalSyncUtils.current
     val artists = remember {
@@ -412,7 +416,7 @@ fun YouTubeSongMenu(
             )
         }
         item {
-            when (download?.state) {
+            when (if (converting) -1 else download?.state) {
                 Download.STATE_COMPLETED -> {
                     ListItem(
                         headlineContent = { 
@@ -437,9 +441,17 @@ fun YouTubeSongMenu(
                         }
                     )
                 }
+                -1 -> {
+                    ListItem(
+                        headlineContent = { Text(text = stringResource(R.string.converting)) },
+                        leadingContent = {
+                            VeluneLoader(size = 24.dp)
+                        },
+                    )
+                }
                 Download.STATE_QUEUED, Download.STATE_DOWNLOADING -> {
                     ListItem(
-                        headlineContent = { Text(text = stringResource(R.string.downloading)) },
+                        headlineContent = { Text(text = stringResource(R.string.downloading) + (progress?.let { " $it%" } ?: "")) },
                         leadingContent = {
                             VeluneLoader(size = 24.dp)
                         },

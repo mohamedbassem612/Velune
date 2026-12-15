@@ -303,7 +303,9 @@ fun SongListItem(
         if (showDownloadIcon) {
             val download by LocalDownloadUtil.current.getDownload(song.id)
                 .collectAsState(initial = null)
-            Icon.Download(download?.state)
+            val converting by LocalDownloadUtil.current.isConverting(song.id)
+                .collectAsState(initial = false)
+            Icon.Download(download?.state, converting)
         }
     },
     isSelected: Boolean = false,
@@ -369,7 +371,9 @@ fun SongGridItem(
         }
         if (showDownloadIcon) {
             val download by LocalDownloadUtil.current.getDownload(song.id).collectAsState(initial = null)
-            Icon.Download(download?.state)
+            val converting by LocalDownloadUtil.current.isConverting(song.id)
+                .collectAsState(initial = false)
+            Icon.Download(download?.state, converting)
         }
     },
     isActive: Boolean = false,
@@ -1707,7 +1711,14 @@ private object Icon {
     }
 
     @Composable
-    fun Download(state: Int?) {
+    fun Download(state: Int?, converting: Boolean = false) {
+        if (converting) {
+            VeluneLoader(
+                size = 16.dp,
+                modifier = Modifier.padding(end = 2.dp)
+            )
+            return
+        }
         when (state) {
             STATE_COMPLETED -> Icon(
                 painter = painterResource(R.drawable.offline),
