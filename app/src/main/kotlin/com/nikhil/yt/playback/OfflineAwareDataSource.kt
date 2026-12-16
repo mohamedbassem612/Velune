@@ -18,6 +18,7 @@ class OfflineAwareDataSource(
 
     override fun open(dataSpec: DataSpec): Long {
         NetworkGate.requireOnline(dataSpec.uri.host)
+        com.nikhil.yt.utils.NetTrace.mediaOpen(dataSpec)
         return upstream.open(dataSpec)
     }
 

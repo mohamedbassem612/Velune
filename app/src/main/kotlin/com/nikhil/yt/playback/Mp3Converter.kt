@@ -144,6 +144,7 @@ constructor(
 
     private fun convert(id: String, cache: Cache, length: Long): Boolean {
         if (mp3Library.playableUri(id) != null) return true
+        com.nikhil.yt.utils.NetTrace.marker("MP3 $id: converting from cache (no network needed)")
         val workDir = File(context.cacheDir, "mp3_convert").apply { mkdirs() }
         val input = File(workDir, "$id.src")
         val output = File(workDir, "$id.mp3")
@@ -232,6 +233,7 @@ constructor(
 
     private fun replaceWithBetterArtwork(id: String, uri: Uri, url: String): Boolean {
         if (mp3Library.playableUri(id) != uri) return true
+        com.nikhil.yt.utils.NetTrace.marker("MP3 $id: cover upgrade worker is downloading a better cover (network)")
 
         val workDir = File(context.cacheDir, "mp3_convert").apply { mkdirs() }
         val artworkDir = java.nio.file.Files.createTempDirectory(workDir.toPath(), "artwork-").toFile()

@@ -121,6 +121,7 @@ class App : Application(), SingletonImageLoader.Factory {
         } catch (_: Exception) {}
 
         com.nikhil.yt.utils.StartupTrace.mark("App.onCreate start")
+        com.nikhil.yt.utils.NetTrace.install(applicationScope)
 
         // Open the database on a background thread right away. Before, it was first opened on the
         // main thread while the first screen was loading, which delayed the app opening.

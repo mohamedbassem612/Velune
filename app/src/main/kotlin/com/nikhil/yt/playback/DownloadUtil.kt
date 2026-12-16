@@ -220,6 +220,11 @@ constructor(
                         download: Download,
                         finalException: Exception?,
                     ) {
+                        com.nikhil.yt.utils.NetTrace.marker(
+                            "DOWNLOAD ${download.request.id}: state=${download.state} " +
+                                "percent=${download.percentDownloaded.toInt()} bytes=${download.bytesDownloaded / 1024}kB " +
+                                "(0=queued 1=stopped 2=downloading 3=completed 4=failed 5=removing 7=restarting)"
+                        )
                         if (download.state == Download.STATE_FAILED) {
                             songUrlCache.remove(download.request.id)
                             registerThrottleSignal(finalException)

@@ -1,6 +1,46 @@
 package com.nikhil.yt.innertube.net
 
+/** One step of an HTTP request made through the gated clients. Only host and path are kept, never the query. */
+data class NetworkRequestEvent(
+    val id: Long,
+    val via: String,
+    /** START, DONE or FAIL */
+    val phase: String,
+    val method: String,
+    val host: String,
+    val path: String,
+    val status: Int = 0,
+    val tookMs: Long = 0,
+    val contentLength: Long = -1,
+    val error: String? = null,
+    /** Best effort: the app code that was on the call stack when the request started. */
+    val origin: List<String> = emptyList(),
+)
+
 object NetworkGate {
+
+    /** Set by the app to see every request that goes through the gated clients. */
+    @Volatile
+    var observer: ((NetworkRequestEvent) -> Unit)? = null
+
+    private val requestIds = java.util.concurrent.atomic.AtomicLong()
+
+    fun nextRequestId(): Long = requestIds.incrementAndGet()
+
+    fun report(event: NetworkRequestEvent) {
+        try {
+            observer?.invoke(event)
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun callerFrames(limit: Int = 4): List<String> =
+        Throwable().stackTrace.asSequence()
+            .filter { it.className.startsWith("com.nikhil.yt.") && !it.className.contains(".innertube.net.") }
+            .map { "${it.className.substringAfterLast('.').substringBefore('$')}.${it.methodName}:${it.lineNumber}" }
+            .distinct()
+            .take(limit)
+            .toList()
 
     @Volatile
     private var source: () -> NetworkState = { NetworkState() }

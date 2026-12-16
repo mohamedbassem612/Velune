@@ -1480,6 +1480,7 @@ class MusicService :
             else if (current.song.duration <= 0 && duration > 0) update(current.song.copy(duration = duration))
         }
         if (includeRelated && allowNetwork && !NetworkGate.isOffline() && !database.hasRelatedSongs(mediaId)) {
+            com.nikhil.yt.utils.NetTrace.marker("recoverSong $mediaId: fetching related songs (network)")
             val relatedEndpoint =
                 YouTube.next(WatchEndpoint(videoId = mediaId)).getOrNull()?.relatedEndpoint
                     ?: return
@@ -3837,6 +3838,7 @@ class MusicService :
         return
     }
     super.onMediaItemTransition(mediaItem, reason)
+    com.nikhil.yt.utils.NetTrace.marker("TRANSITION to ${mediaItem?.mediaId} reason=$reason title=${mediaItem?.mediaMetadata?.title}")
     mediaItem?.let { saveCoverFor(it) }
 
     clearStreamRefreshGuards(
@@ -4588,10 +4590,12 @@ class MusicService :
         CacheDataSource
             .Factory()
             .setCache(downloadCache)
+            .setEventListener(CacheTrace("download"))
             .setUpstreamDataSourceFactory(
                 CacheDataSource
                     .Factory()
                     .setCache(playerCache)
+                    .setEventListener(CacheTrace("player"))
                     .setUpstreamDataSourceFactory(upstreamFactory)
                     .setFlags(FLAG_IGNORE_CACHE_ON_ERROR or if (blockOnCache) FLAG_BLOCK_ON_CACHE else 0)
             ).setCacheWriteDataSinkFactory(null)
@@ -4694,6 +4698,7 @@ class MusicService :
 
             // Song saved as mp3 in the music folder: play the file directly (no cache, no network)
             mp3Library.playableUri(mediaId)?.let { localUri ->
+                com.nikhil.yt.utils.NetTrace.marker("SOURCE $mediaId: local mp3 file (no network needed)")
                 return@Factory dataSpec
                     .buildUpon()
                     .setUri(localUri)
@@ -4704,12 +4709,19 @@ class MusicService :
             val contentLength = runBlocking(Dispatchers.IO) {
                 database.format(mediaId).first()?.contentLength
             }
-            if (CacheAvailability.isCached(downloadCache, mediaId, dataSpec.position, dataSpec.length, contentLength) ||
+            val inDownloadCache =
+                CacheAvailability.isCached(downloadCache, mediaId, dataSpec.position, dataSpec.length, contentLength)
+            val inPlayerCache = !inDownloadCache &&
                 CacheAvailability.isCached(playerCache, mediaId, dataSpec.position, dataSpec.length, contentLength)
-            ) {
+            if (inDownloadCache || inPlayerCache) {
+                com.nikhil.yt.utils.NetTrace.marker("SOURCE $mediaId: ${if (inDownloadCache) "download" else "player"} cache (position=${dataSpec.position} length=${dataSpec.length})")
                 scope.launch(Dispatchers.IO) { recoverSong(mediaId, allowNetwork = false) }
                 return@Factory dataSpec
             }
+            com.nikhil.yt.utils.NetTrace.marker(
+                "SOURCE $mediaId: NOT fully in cache, network will be used " +
+                    "(contentLength=$contentLength position=${dataSpec.position} length=${dataSpec.length})"
+            )
 
             if (NetworkGate.isOffline()) {
                 throw OfflineBlockedException(host = null, reach = NetworkGate.state().reach)
@@ -4717,12 +4729,14 @@ class MusicService :
 
             playbackUrlCache[mediaId]?.takeIf { it.second > System.currentTimeMillis() }?.let {
                 android.util.Log.i("StreamTiming", "$mediaId url served from cache (no resolve)")
+                com.nikhil.yt.utils.NetTrace.marker("SOURCE $mediaId: saved stream url reused")
                 scope.launch(Dispatchers.IO) { recoverSong(mediaId) }
                 val length = if (!peerMedia) dataSpec.length else if (dataSpec.length >= 0) minOf(dataSpec.length, CHUNK_LENGTH) else CHUNK_LENGTH
                 return@Factory dataSpec.withUri(it.first.toUri()).subrange(0, length)
             }
 
             val resolveStartMs = android.os.SystemClock.elapsedRealtime()
+            com.nikhil.yt.utils.NetTrace.marker("SOURCE $mediaId: asking YouTube for a stream url (network)")
             val playbackData = runBlocking(Dispatchers.IO) {
                 YTPlayerUtils.playerResponseForPlayback(
                     mediaId,
@@ -4837,6 +4851,7 @@ class MusicService :
                 if (mp3Library.has(nextId)) return@launch
                 if (runCatching { downloadCache.getCachedSpans(nextId).isNotEmpty() }.getOrDefault(false)) return@launch
                 val t0 = android.os.SystemClock.elapsedRealtime()
+                com.nikhil.yt.utils.NetTrace.marker("PREFETCH next song $nextId: asking YouTube for its stream url (network)")
                 val data = YTPlayerUtils.playerResponseForPlayback(
                     nextId,
                     audioQuality = audioQuality,
