@@ -46,6 +46,9 @@ import com.nikhil.yt.utils.rememberPreference
 // Keep these entries in sync with docs/release-notes/v<version>.md.
 // CI checks that the current release notes and this list match exactly.
 private val WhatsNewContent: Map<String, List<String>> = mapOf(
+    "1.4.44" to listOf(
+        "Startup timing logs now cover the home screen and cover loading, so slow launch steps are easy to spot in the app log."
+    ),
     "1.4.43" to listOf(
         "AutoMix now favors a wider mix of artists and keeps the queue moving when the selection is limited."
     ),

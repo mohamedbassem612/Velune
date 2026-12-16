@@ -117,6 +117,17 @@ fun HomeScreen(
     val selectedChip by viewModel.selectedChip.collectAsState()
 
     val isLoading: Boolean by viewModel.isLoading.collectAsState()
+    androidx.compose.runtime.LaunchedEffect(
+        homePage != null,
+        !quickPicks.isNullOrEmpty(),
+        !moodQuickPicks.isNullOrEmpty(),
+        !keepListening.isNullOrEmpty(),
+    ) {
+        if (!quickPicks.isNullOrEmpty()) com.nikhil.yt.utils.StartupTrace.markOnce("HomeScreen: carousel data ready")
+        if (!keepListening.isNullOrEmpty()) com.nikhil.yt.utils.StartupTrace.markOnce("HomeScreen: keep listening data ready")
+        if (!moodQuickPicks.isNullOrEmpty()) com.nikhil.yt.utils.StartupTrace.markOnce("HomeScreen: quick picks list data ready")
+        if (homePage != null) com.nikhil.yt.utils.StartupTrace.markOnce("HomeScreen: home feed data ready")
+    }
     val isMoodAndGenresLoading = isOnline && isLoading && explorePage?.moodAndGenres == null
     val isRefreshing by viewModel.isRefreshing.collectAsState()
     val pullRefreshState = rememberPullToRefreshState()

@@ -294,6 +294,7 @@ class HomeViewModel @Inject constructor(
     private suspend fun load() {
         if (isLoading.value) return
         isLoading.value = true
+        com.nikhil.yt.utils.StartupTrace.mark("Home load() start (online=${isOnline.value})")
 
         if (!isOnline.value) {
             try {
@@ -315,10 +316,10 @@ class HomeViewModel @Inject constructor(
                 // Read before the launches below, because the Home feed one resets it.
                 val forceRefresh = forceHomeRefresh
 
-                launch { getQuickPicks() }
-                launch { loadMoodQuickPicks() }
+                launch { com.nikhil.yt.utils.StartupTrace.span("Home: local quick picks (database)") { getQuickPicks() } }
+                launch { com.nikhil.yt.utils.StartupTrace.span("Home: mood quick picks (engine + network)") { loadMoodQuickPicks() } }
                 launch { forgottenFavorites.value = database.forgottenFavorites().first().shuffled().take(20) }
-                launch {
+                launch { com.nikhil.yt.utils.StartupTrace.span("Home: keep listening (database)") {
                     val keepListeningSongs = database.mostPlayedSongs(fromTimeStamp, limit = 15, offset = 5)
                         .first().shuffled().take(10)
                     val keepListeningAlbums = database.mostPlayedAlbums(fromTimeStamp, limit = 8, offset = 2)
@@ -327,7 +328,7 @@ class HomeViewModel @Inject constructor(
                         .first().filter { it.artist.isYouTubeArtist && it.artist.thumbnailUrl != null }
                         .shuffled().take(5)
                     keepListening.value = (keepListeningSongs + keepListeningAlbums + keepListeningArtists).shuffled()
-                }
+                } }
 
                 launch {
                     val force = forceHomeRefresh
@@ -336,7 +337,7 @@ class HomeViewModel @Inject constructor(
                     var feedAgeMs: Long? = if (homePage.value != null) now - lastHomeFetchAt else null
                     // Show the saved feed right away, before the network answers.
                     if (!force && homePage.value == null) {
-                        YouTube.cachedHome()?.let { (saved, savedAt) ->
+                        com.nikhil.yt.utils.StartupTrace.span("Home: read + decode saved feed") { YouTube.cachedHome() }?.let { (saved, savedAt) ->
                             homePage.value = saved.copy(
                                 chips = filterHomeChips(saved.chips),
                                 sections = saved.sections.map { section ->
@@ -345,11 +346,13 @@ class HomeViewModel @Inject constructor(
                             )
                             lastHomeFetchAt = savedAt
                             feedAgeMs = now - savedAt
+                            com.nikhil.yt.utils.StartupTrace.mark("Home: saved feed shown (sections=${saved.sections.size}, ageMin=${feedAgeMs!! / 60000})")
                         }
                     }
                     // A recent feed is reused. Only an old one, or a pull to refresh, asks the network.
                     if (!force && feedAgeMs != null && feedAgeMs!! < HOME_FRESH_MS) return@launch
-                    YouTube.home().onSuccess { page ->
+                    com.nikhil.yt.utils.StartupTrace.span("Home: YouTube.home() network") { YouTube.home() }.onSuccess { page ->
+                        com.nikhil.yt.utils.StartupTrace.mark("Home: network feed shown (sections=${page.sections.size})")
                         lastHomeFetchAt = System.currentTimeMillis()
                         homePage.value = page.copy(
                             chips = filterHomeChips(page.chips),
@@ -362,7 +365,7 @@ class HomeViewModel @Inject constructor(
 
                 launch {
                     // New releases change slowly, so a saved copy is used unless the user pulled to refresh.
-                    YouTube.explore(maxAgeMs = if (forceRefresh) 0L else YouTube.FEED_MAX_AGE_MS).onSuccess { page ->
+                    com.nikhil.yt.utils.StartupTrace.span("Home: YouTube.explore()") { YouTube.explore(maxAgeMs = if (forceRefresh) 0L else YouTube.FEED_MAX_AGE_MS) }.onSuccess { page ->
                         val artists: MutableMap<Int, String> = mutableMapOf()
                         val favouriteArtists: MutableMap<Int, String> = mutableMapOf()
                         database.allArtistsByPlayTime().first().let { list ->
@@ -406,15 +409,16 @@ class HomeViewModel @Inject constructor(
                     try {
                         val hideExplicit = context.dataStore.get(HideExplicitKey, false)
                         val hideVideo = context.dataStore.get(HideVideoKey, false)
-                        forYouSuggestions.value = forYouEngine.getSuggestions(hideExplicit, hideVideo)
+                        forYouSuggestions.value = com.nikhil.yt.utils.StartupTrace.span("Home: for-you suggestions (delayed)") { forYouEngine.getSuggestions(hideExplicit, hideVideo) }
                     } catch (_: Exception) {}
                 }
-                loadSimilarRecommendations()
+                com.nikhil.yt.utils.StartupTrace.span("Home: similar recommendations (delayed)") { loadSimilarRecommendations() }
             }
 
             allYtItems.value = similarRecommendations.value?.flatMap { it.items }.orEmpty() +
                     homePage.value?.sections?.flatMap { it.items }.orEmpty()
                     
+            com.nikhil.yt.utils.StartupTrace.mark("Home: every main load finished")
             isInitialLoadComplete.value = true
         } catch (e: Exception) {
             reportException(e)
@@ -585,7 +589,7 @@ class HomeViewModel @Inject constructor(
             QuickPicksCache.load(context)
                 ?.filterExplicit(context.dataStore.get(HideExplicitKey, false))
                 ?.filterVideo(context.dataStore.get(HideVideoKey, false))?.takeIf { it.isNotEmpty() }?.let { cached ->
-                moodQuickPicks.compareAndSet(null, cached)
+                if (moodQuickPicks.compareAndSet(null, cached)) com.nikhil.yt.utils.StartupTrace.mark("Home: saved quick picks shown (n=${cached.size})")
             }
         }
 

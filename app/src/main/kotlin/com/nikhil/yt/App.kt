@@ -343,6 +343,7 @@ class App : Application(), SingletonImageLoader.Factory {
         }
 
         return ImageLoader.Builder(this)
+            .eventListenerFactory { com.nikhil.yt.utils.ImageLoadTrace() }
             .crossfade(true)
             .allowHardware(Build.VERSION.SDK_INT >= Build.VERSION_CODES.P)
             .diskCache(diskCache)
