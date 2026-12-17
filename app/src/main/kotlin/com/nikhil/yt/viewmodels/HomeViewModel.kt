@@ -316,8 +316,8 @@ class HomeViewModel @Inject constructor(
                 // Read before the launches below, because the Home feed one resets it.
                 val forceRefresh = forceHomeRefresh
 
-                launch { com.nikhil.yt.utils.StartupTrace.span("Home: local quick picks (database)") { getQuickPicks() } }
-                launch { com.nikhil.yt.utils.StartupTrace.span("Home: mood quick picks (engine + network)") { loadMoodQuickPicks() } }
+                launch { com.nikhil.yt.utils.StartupTrace.span("Home: local quick picks (database)") { com.nikhil.yt.innertube.net.netOrigin("Home.quickPicks") { getQuickPicks() } } }
+                launch { com.nikhil.yt.utils.StartupTrace.span("Home: mood quick picks (engine + network)") { com.nikhil.yt.innertube.net.netOrigin("Home.moodQuickPicks") { loadMoodQuickPicks() } } }
                 launch { forgottenFavorites.value = database.forgottenFavorites().first().shuffled().take(20) }
                 launch { com.nikhil.yt.utils.StartupTrace.span("Home: keep listening (database)") {
                     val keepListeningSongs = database.mostPlayedSongs(fromTimeStamp, limit = 15, offset = 5)
@@ -351,7 +351,7 @@ class HomeViewModel @Inject constructor(
                     }
                     // A recent feed is reused. Only an old one, or a pull to refresh, asks the network.
                     if (!force && feedAgeMs != null && feedAgeMs!! < HOME_FRESH_MS) return@launch
-                    com.nikhil.yt.utils.StartupTrace.span("Home: YouTube.home() network") { YouTube.home() }.onSuccess { page ->
+                    com.nikhil.yt.utils.StartupTrace.span("Home: YouTube.home() network") { com.nikhil.yt.innertube.net.netOrigin("Home.feed") { YouTube.home() } }.onSuccess { page ->
                         com.nikhil.yt.utils.StartupTrace.mark("Home: network feed shown (sections=${page.sections.size})")
                         lastHomeFetchAt = System.currentTimeMillis()
                         homePage.value = page.copy(
@@ -365,7 +365,7 @@ class HomeViewModel @Inject constructor(
 
                 launch {
                     // New releases change slowly, so a saved copy is used unless the user pulled to refresh.
-                    com.nikhil.yt.utils.StartupTrace.span("Home: YouTube.explore()") { YouTube.explore(maxAgeMs = if (forceRefresh) 0L else YouTube.FEED_MAX_AGE_MS) }.onSuccess { page ->
+                    com.nikhil.yt.utils.StartupTrace.span("Home: YouTube.explore()") { com.nikhil.yt.innertube.net.netOrigin("Home.explore") { YouTube.explore(maxAgeMs = if (forceRefresh) 0L else YouTube.FEED_MAX_AGE_MS) } }.onSuccess { page ->
                         val artists: MutableMap<Int, String> = mutableMapOf()
                         val favouriteArtists: MutableMap<Int, String> = mutableMapOf()
                         database.allArtistsByPlayTime().first().let { list ->
@@ -409,10 +409,10 @@ class HomeViewModel @Inject constructor(
                     try {
                         val hideExplicit = context.dataStore.get(HideExplicitKey, false)
                         val hideVideo = context.dataStore.get(HideVideoKey, false)
-                        forYouSuggestions.value = com.nikhil.yt.utils.StartupTrace.span("Home: for-you suggestions (delayed)") { forYouEngine.getSuggestions(hideExplicit, hideVideo) }
+                        forYouSuggestions.value = com.nikhil.yt.utils.StartupTrace.span("Home: for-you suggestions (delayed)") { com.nikhil.yt.innertube.net.netOrigin("Home.forYou") { forYouEngine.getSuggestions(hideExplicit, hideVideo) } }
                     } catch (_: Exception) {}
                 }
-                com.nikhil.yt.utils.StartupTrace.span("Home: similar recommendations (delayed)") { loadSimilarRecommendations() }
+                com.nikhil.yt.utils.StartupTrace.span("Home: similar recommendations (delayed)") { com.nikhil.yt.innertube.net.netOrigin("Home.similar") { loadSimilarRecommendations() } }
             }
 
             allYtItems.value = similarRecommendations.value?.flatMap { it.items }.orEmpty() +

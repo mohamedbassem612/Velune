@@ -27,7 +27,8 @@ private val NetworkGatePlugin = createClientPlugin("NetworkGate") {
                 NetworkRequestEvent(
                     id = id, via = "ktor", phase = "START", method = request.method.value,
                     host = request.url.host, path = request.url.build().encodedPath,
-                    origin = NetworkGate.callerFrames(),
+                    origin = listOfNotNull(kotlin.coroutines.coroutineContext[NetOrigin]?.let { "tag=${it.name}" }) +
+                        NetworkGate.callerFrames(),
                 )
             )
         }

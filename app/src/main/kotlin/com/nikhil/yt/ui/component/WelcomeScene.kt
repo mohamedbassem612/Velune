@@ -46,6 +46,10 @@ import com.nikhil.yt.utils.rememberPreference
 // Keep these entries in sync with docs/release-notes/v<version>.md.
 // CI checks that the current release notes and this list match exactly.
 private val WhatsNewContent: Map<String, List<String>> = mapOf(
+    "1.4.45" to listOf(
+        "The home feed loads once and stays loaded while you move between screens, instead of reloading every time.",
+        "The app log now names the screen or feature behind each network call, so unexpected traffic is easy to trace."
+    ),
     "1.4.44" to listOf(
         "Startup timing and network logs now cover the home screen, cover loading and playback, so slow launch steps and any traffic for songs already on the phone are easy to spot in the app log."
     ),

@@ -81,3 +81,14 @@ object NetworkGate {
         }
     }
 }
+
+/**
+ * Names the part of the app that starts a network request. Put it on a coroutine (launch(NetOrigin("x")))
+ * or around a call (netOrigin("x") { ... }) and NetTrace prints it as tag=x on the request line.
+ */
+class NetOrigin(val name: String) : kotlin.coroutines.AbstractCoroutineContextElement(Key) {
+    companion object Key : kotlin.coroutines.CoroutineContext.Key<NetOrigin>
+}
+
+suspend inline fun <T> netOrigin(name: String, crossinline block: suspend () -> T): T =
+    kotlinx.coroutines.withContext(NetOrigin(name)) { block() }

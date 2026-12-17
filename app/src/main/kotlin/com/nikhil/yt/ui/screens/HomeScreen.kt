@@ -84,7 +84,8 @@ import kotlin.random.Random
 @Composable
 fun HomeScreen(
     navController: NavController,
-    viewModel: HomeViewModel = hiltViewModel(),
+    // Same instance as MainActivity and the settings screens, so the home feed is loaded once, not once per screen.
+    viewModel: HomeViewModel = hiltViewModel(androidx.compose.ui.platform.LocalContext.current as androidx.activity.ComponentActivity),
 ) {
     val menuState = LocalMenuState.current
     val bottomSheetPageState = LocalBottomSheetPageState.current

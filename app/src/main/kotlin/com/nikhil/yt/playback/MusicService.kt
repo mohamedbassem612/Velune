@@ -1482,9 +1482,11 @@ class MusicService :
         if (includeRelated && allowNetwork && !NetworkGate.isOffline() && !database.hasRelatedSongs(mediaId)) {
             com.nikhil.yt.utils.NetTrace.marker("recoverSong $mediaId: fetching related songs (network)")
             val relatedEndpoint =
-                YouTube.next(WatchEndpoint(videoId = mediaId)).getOrNull()?.relatedEndpoint
+                com.nikhil.yt.innertube.net.netOrigin("MusicService.recoverSong") { YouTube.next(WatchEndpoint(videoId = mediaId)) }
+                    .getOrNull()?.relatedEndpoint
                     ?: return
-            val relatedPage = YouTube.related(relatedEndpoint).getOrNull() ?: return
+            val relatedPage = com.nikhil.yt.innertube.net.netOrigin("MusicService.recoverSong") { YouTube.related(relatedEndpoint) }
+                .getOrNull() ?: return
             database.query {
                 relatedPage.songs
                     .map(SongItem::toMediaMetadata)
@@ -4737,7 +4739,7 @@ class MusicService :
 
             val resolveStartMs = android.os.SystemClock.elapsedRealtime()
             com.nikhil.yt.utils.NetTrace.marker("SOURCE $mediaId: asking YouTube for a stream url (network)")
-            val playbackData = runBlocking(Dispatchers.IO) {
+            val playbackData = runBlocking(Dispatchers.IO + com.nikhil.yt.innertube.net.NetOrigin("MusicService.resolveStreamUrl")) {
                 YTPlayerUtils.playerResponseForPlayback(
                     mediaId,
                     audioQuality = audioQuality,
@@ -4846,7 +4848,7 @@ class MusicService :
         if (playbackUrlCache[nextId]?.second?.let { it > System.currentTimeMillis() } == true) return
         if (!prefetchInFlight.add(nextId)) return
 
-        ioScope.launch {
+        ioScope.launch(com.nikhil.yt.innertube.net.NetOrigin("MusicService.prefetchNext")) {
             try {
                 if (mp3Library.has(nextId)) return@launch
                 if (runCatching { downloadCache.getCachedSpans(nextId).isNotEmpty() }.getOrDefault(false)) return@launch
