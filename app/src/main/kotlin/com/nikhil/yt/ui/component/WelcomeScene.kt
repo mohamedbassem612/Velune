@@ -46,6 +46,9 @@ import com.nikhil.yt.utils.rememberPreference
 // Keep these entries in sync with docs/release-notes/v<version>.md.
 // CI checks that the current release notes and this list match exactly.
 private val WhatsNewContent: Map<String, List<String>> = mapOf(
+    "1.4.47" to listOf(
+        "Quick picks now come straight from the home feed's Song mixes shelf, so they load with the home screen instead of a separate request."
+    ),
     "1.4.46" to listOf(
         "Related-song requests now keep their network log tag, so the app log shows which screen or feature asked for them."
     ),

@@ -173,6 +173,28 @@ class HomeViewModel @Inject constructor(
 
     private val quickPicksMutex = kotlinx.coroutines.sync.Mutex()
 
+    /** True once the Quick picks list was filled from the YouTube Music "Song mixes" shelf. */
+    @Volatile private var feedQuickPicksApplied = false
+
+    /**
+     * Takes the "Song mixes" shelf of the YouTube Music home feed (or "Quick picks" if there is no such shelf)
+     * as the Quick picks list. The shelf is removed from the feed so it is not shown twice.
+     * Without that shelf the page is returned unchanged and the old engine is used instead.
+     */
+    private fun applyFeedQuickPicks(page: HomePage): HomePage {
+        val shelf = page.sections.firstOrNull { it.title.equals("Song mixes", ignoreCase = true) }
+            ?: page.sections.firstOrNull { it.title.equals("Quick picks", ignoreCase = true) }
+            ?: return page
+        val songs = shelf.items.filterIsInstance<SongItem>().distinctBy { it.id }.take(20)
+        if (songs.size < 4) return page
+        feedQuickPicksApplied = true
+        moodQuickPicks.value = songs
+        QuickPicksCache.save(context, songs)
+        prefetchThumbnails(songs.mapNotNull { s -> s.thumbnail?.let { s.id to it } })
+        com.nikhil.yt.utils.StartupTrace.mark("Home: quick picks taken from feed shelf '${shelf.title}' (n=${songs.size})")
+        return page.copy(sections = page.sections - shelf)
+    }
+
     private suspend fun loadMoodQuickPicks() = quickPicksMutex.withLock {
         val result = try {
             buildMoodQuickPicks()
@@ -317,7 +339,6 @@ class HomeViewModel @Inject constructor(
                 val forceRefresh = forceHomeRefresh
 
                 launch { com.nikhil.yt.utils.StartupTrace.span("Home: local quick picks (database)") { com.nikhil.yt.innertube.net.netOrigin("Home.quickPicks") { getQuickPicks() } } }
-                launch { com.nikhil.yt.utils.StartupTrace.span("Home: mood quick picks (engine + network)") { com.nikhil.yt.innertube.net.netOrigin("Home.moodQuickPicks") { loadMoodQuickPicks() } } }
                 launch { forgottenFavorites.value = database.forgottenFavorites().first().shuffled().take(20) }
                 launch { com.nikhil.yt.utils.StartupTrace.span("Home: keep listening (database)") {
                     val keepListeningSongs = database.mostPlayedSongs(fromTimeStamp, limit = 15, offset = 5)
@@ -330,7 +351,7 @@ class HomeViewModel @Inject constructor(
                     keepListening.value = (keepListeningSongs + keepListeningAlbums + keepListeningArtists).shuffled()
                 } }
 
-                launch {
+                val feedJob = launch {
                     val force = forceHomeRefresh
                     forceHomeRefresh = false
                     val now = System.currentTimeMillis()
@@ -338,12 +359,12 @@ class HomeViewModel @Inject constructor(
                     // Show the saved feed right away, before the network answers.
                     if (!force && homePage.value == null) {
                         com.nikhil.yt.utils.StartupTrace.span("Home: read + decode saved feed") { YouTube.cachedHome() }?.let { (saved, savedAt) ->
-                            homePage.value = saved.copy(
+                            homePage.value = applyFeedQuickPicks(saved.copy(
                                 chips = filterHomeChips(saved.chips),
                                 sections = saved.sections.map { section ->
                                     section.copy(items = section.items.filterExplicit(hideExplicit).filterVideo(hideVideo))
                                 }
-                            )
+                            ))
                             lastHomeFetchAt = savedAt
                             feedAgeMs = now - savedAt
                             com.nikhil.yt.utils.StartupTrace.mark("Home: saved feed shown (sections=${saved.sections.size}, ageMin=${feedAgeMs!! / 60000})")
@@ -354,13 +375,21 @@ class HomeViewModel @Inject constructor(
                     com.nikhil.yt.utils.StartupTrace.span("Home: YouTube.home() network") { com.nikhil.yt.innertube.net.netOrigin("Home.feed") { YouTube.home() } }.onSuccess { page ->
                         com.nikhil.yt.utils.StartupTrace.mark("Home: network feed shown (sections=${page.sections.size})")
                         lastHomeFetchAt = System.currentTimeMillis()
-                        homePage.value = page.copy(
+                        homePage.value = applyFeedQuickPicks(page.copy(
                             chips = filterHomeChips(page.chips),
                             sections = page.sections.map { section ->
                                 section.copy(items = section.items.filterExplicit(hideExplicit).filterVideo(hideVideo))
                             }
-                        )
+                        ))
                     }.onFailure { reportException(it) }
+                }
+
+                // The engine makes many network requests, so it only runs when the feed has no Song mixes shelf.
+                launch {
+                    feedJob.join()
+                    if (!feedQuickPicksApplied) {
+                        com.nikhil.yt.utils.StartupTrace.span("Home: mood quick picks (engine + network)") { com.nikhil.yt.innertube.net.netOrigin("Home.moodQuickPicks") { loadMoodQuickPicks() } }
+                    }
                 }
 
                 launch {

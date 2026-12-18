@@ -14,6 +14,7 @@ import com.nikhil.yt.innertube.models.Artist
 import com.nikhil.yt.innertube.models.ArtistItem
 import com.nikhil.yt.innertube.models.BrowseEndpoint
 import com.nikhil.yt.innertube.models.MusicCarouselShelfRenderer
+import com.nikhil.yt.innertube.models.MusicResponsiveListItemRenderer
 import com.nikhil.yt.innertube.models.MusicTwoRowItemRenderer
 import com.nikhil.yt.innertube.models.PlaylistItem
 import com.nikhil.yt.innertube.models.SectionListRenderer
@@ -57,13 +58,43 @@ data class HomePage(
                     label = renderer.header.musicCarouselShelfBasicHeaderRenderer.strapline?.runs?.firstOrNull()?.text,
                     thumbnail = renderer.header.musicCarouselShelfBasicHeaderRenderer.thumbnail?.musicThumbnailRenderer?.getThumbnailUrl(),
                     endpoint = renderer.header.musicCarouselShelfBasicHeaderRenderer.moreContentButton?.buttonRenderer?.navigationEndpoint?.browseEndpoint,
-                    items = renderer.contents.mapNotNull {
-                        it.musicTwoRowItemRenderer
-                    }.mapNotNull {
-                        fromMusicTwoRowItemRenderer(it)
-                    }.ifEmpty {
+                    // Shelves shown as a list (Song mixes, Quick picks) use list items instead of cards.
+                    items = (
+                        renderer.contents.mapNotNull { it.musicTwoRowItemRenderer }
+                            .mapNotNull { fromMusicTwoRowItemRenderer(it) } +
+                            renderer.contents.mapNotNull { it.musicResponsiveListItemRenderer }
+                                .mapNotNull { fromMusicResponsiveListItemRenderer(it) }
+                        ).ifEmpty {
                         return null
                     }
+                )
+            }
+
+            private fun fromMusicResponsiveListItemRenderer(renderer: MusicResponsiveListItemRenderer): SongItem? {
+                val runs = renderer.flexColumns.getOrNull(1)?.musicResponsiveListItemFlexColumnRenderer?.text?.runs.orEmpty()
+                // The subtitle also holds text like "3.4M plays", so only runs that link to an artist count.
+                val artists = runs.filter { it.navigationEndpoint?.browseEndpoint?.browseId?.startsWith("UC") == true }
+                    .map { Artist(name = it.text, id = it.navigationEndpoint?.browseEndpoint?.browseId) }
+                val albumRun = renderer.flexColumns.flatMap {
+                    it.musicResponsiveListItemFlexColumnRenderer.text?.runs.orEmpty()
+                }.firstOrNull { it.navigationEndpoint?.browseEndpoint?.browseId?.startsWith("MPREb_") == true }
+                return SongItem(
+                    id = renderer.playlistItemData?.videoId
+                        ?: renderer.navigationEndpoint?.watchEndpoint?.videoId
+                        ?: return null,
+                    title = renderer.flexColumns.firstOrNull()
+                        ?.musicResponsiveListItemFlexColumnRenderer?.text?.runs?.firstOrNull()?.text ?: return null,
+                    artists = artists.ifEmpty {
+                        runs.firstOrNull()?.let { listOf(Artist(name = it.text, id = null)) } ?: return null
+                    },
+                    album = albumRun?.let { run ->
+                        Album(name = run.text, id = run.navigationEndpoint?.browseEndpoint?.browseId ?: return@let null)
+                    },
+                    duration = null,
+                    thumbnail = renderer.thumbnail?.musicThumbnailRenderer?.getThumbnailUrl() ?: return null,
+                    explicit = renderer.badges?.any {
+                        it.musicInlineBadgeRenderer?.icon?.iconType == "MUSIC_EXPLICIT_BADGE"
+                    } == true,
                 )
             }
 
