@@ -1508,9 +1508,12 @@ object YouTube {
      * is finished and saved even if a caller gives up waiting.
      */
     suspend fun relatedOfSong(videoId: String, maxAgeMs: Long = RELATED_MAX_AGE_MS): Result<RelatedPage> {
+        // The request runs in its own scope, so the caller's network origin tag is passed along for NetTrace.
+        val origin: kotlin.coroutines.CoroutineContext =
+            kotlin.coroutines.coroutineContext[com.nikhil.yt.innertube.net.NetOrigin] ?: kotlin.coroutines.EmptyCoroutineContext
         val request = relatedLock.withLock {
             relatedInFlight.getOrPut(videoId) {
-                relatedScope.async {
+                relatedScope.async(origin) {
                     try {
                         loadRelated(videoId, maxAgeMs)
                     } finally {
