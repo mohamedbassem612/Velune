@@ -151,7 +151,8 @@ class HomeViewModel @Inject constructor(
             .take(12 - recent.size)
         val taste = buildTasteBasedQuickPicks()
         quickPicksFallback.value = taste
-        quickPicks.value = (recent + likedFill).ifEmpty { taste }
+        // Once the carousel comes from the feed, the local recent plays must not replace it.
+        if (!feedCarouselApplied) quickPicks.value = (recent + likedFill).ifEmpty { taste }
         prefetchThumbnails(quickPicks.value.orEmpty().mapNotNull { s -> s.song.thumbnailUrl?.toHighResThumbnail()?.let { s.id to it } })
     }
 
@@ -176,23 +177,43 @@ class HomeViewModel @Inject constructor(
     /** True once the Quick picks list was filled from the YouTube Music "Song mixes" shelf. */
     @Volatile private var feedQuickPicksApplied = false
 
+    /** True once the carousel was filled from the YouTube Music "Trending songs for you" shelf. */
+    @Volatile private var feedCarouselApplied = false
+
+    private fun HomePage.shelfSongs(vararg titles: String): Pair<HomePage.Section, List<SongItem>>? {
+        val shelf = titles.firstNotNullOfOrNull { title -> sections.firstOrNull { it.title.equals(title, ignoreCase = true) } }
+            ?: return null
+        val songs = shelf.items.filterIsInstance<SongItem>().distinctBy { it.id }
+        return if (songs.size >= 4) shelf to songs else null
+    }
+
     /**
-     * Takes the "Song mixes" shelf of the YouTube Music home feed (or "Quick picks" if there is no such shelf)
-     * as the Quick picks list. The shelf is removed from the feed so it is not shown twice.
-     * Without that shelf the page is returned unchanged and the old engine is used instead.
+     * Fills two Home areas from shelves of the YouTube Music home feed and removes those shelves from
+     * the feed so they are not shown twice:
+     * - "Song mixes" (or "Quick picks") becomes the Quick picks list.
+     * - "Trending songs for you" becomes the carousel, with no limit on the number of songs.
+     * Without a shelf, the old source of that area is used instead (the engine for the list,
+     * recent plays for the carousel).
      */
     private fun applyFeedQuickPicks(page: HomePage): HomePage {
-        val shelf = page.sections.firstOrNull { it.title.equals("Song mixes", ignoreCase = true) }
-            ?: page.sections.firstOrNull { it.title.equals("Quick picks", ignoreCase = true) }
-            ?: return page
-        val songs = shelf.items.filterIsInstance<SongItem>().distinctBy { it.id }.take(20)
-        if (songs.size < 4) return page
-        feedQuickPicksApplied = true
-        moodQuickPicks.value = songs
-        QuickPicksCache.save(context, songs)
-        prefetchThumbnails(songs.mapNotNull { s -> s.thumbnail?.let { s.id to it } })
-        com.nikhil.yt.utils.StartupTrace.mark("Home: quick picks taken from feed shelf '${shelf.title}' (n=${songs.size})")
-        return page.copy(sections = page.sections - shelf)
+        var result = page
+        result.shelfSongs("Song mixes", "Quick picks")?.let { (shelf, songs) ->
+            val picks = songs.take(20)
+            feedQuickPicksApplied = true
+            moodQuickPicks.value = picks
+            QuickPicksCache.save(context, picks)
+            prefetchThumbnails(picks.mapNotNull { s -> s.thumbnail?.let { s.id to it } })
+            com.nikhil.yt.utils.StartupTrace.mark("Home: quick picks taken from feed shelf '${shelf.title}' (n=${picks.size})")
+            result = result.copy(sections = result.sections - shelf)
+        }
+        result.shelfSongs("Trending songs for you")?.let { (shelf, songs) ->
+            feedCarouselApplied = true
+            quickPicks.value = songs.map { it.toLocalSong() }
+            prefetchThumbnails(quickPicks.value.orEmpty().mapNotNull { s -> s.song.thumbnailUrl?.toHighResThumbnail()?.let { s.id to it } })
+            com.nikhil.yt.utils.StartupTrace.mark("Home: carousel taken from feed shelf '${shelf.title}' (n=${songs.size})")
+            result = result.copy(sections = result.sections - shelf)
+        }
+        return result
     }
 
     private suspend fun loadMoodQuickPicks() = quickPicksMutex.withLock {
